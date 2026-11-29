@@ -195,46 +195,49 @@ jobs:
 
           if len(lines) >= 108:
               line108 = lines[107]
-              start = max(0, 589 - 120)
-              end = min(len(line108), 589 + 120)
+              start = max(0, 589 - 150)
+              end = min(len(line108), 589 + 150)
               print(f"=== Line 108 slice [{start}:{end}] BEFORE patch ===")
               print(line108[start:end])
 
-          # Ensure painterResource import exists if needed
-          if "painterResource" not in text and "R.drawable." in text:
-              text = re.sub(
-                  r'(import androidx\.compose\.ui\.res\.)',
-                  r'import androidx.compose.ui.res.painterResource\n\1',
-                  text,
+          updated = text
+
+          if "painterResource" not in updated and "R.drawable." in updated:
+              updated = re.sub(
+                  r'(package [^\n]+\n)',
+                  r'\1import androidx.compose.ui.res.painterResource\n',
+                  updated,
                   count=1
               )
-              if "import androidx.compose.ui.res.painterResource" not in text:
-                  text = re.sub(
-                      r'(package [^\n]+\n)',
-                      r'\1import androidx.compose.ui.res.painterResource\n',
-                      text,
-                      count=1
-                  )
-
-          # Fix Icon(R.drawable.xxx, ...) -> Icon(painter = painterResource(R.drawable.xxx), ...)
           updated = re.sub(
               r'\bIcon\(\s*(R\.drawable\.[A-Za-z0-9_]+)\s*,',
               r'Icon(painter = painterResource(\1),',
-              text
+              updated
+          )
+
+          updated = re.sub(
+              r'\bIcon\(\s*([^,()]+(?:\.[^,()]+)+)\s*,\s*(Modifier\.[A-Za-z0-9_.()]+)',
+              r'Icon(\1, contentDescription = null, modifier = \2',
+              updated
+          )
+          updated = re.sub(
+              r'\bIcon\(\s*([^,()]+(?:\.[^,()]+)+)\s*,\s*(Color\.[A-Za-z0-9_.()]+|MaterialTheme\.colorScheme\.[A-Za-z0-9_]+)',
+              r'Icon(\1, contentDescription = null, tint = \2',
+              updated
           )
 
           if updated != text:
               main_kt.write_text(updated, encoding="utf-8")
-              print("Patched Icon(...) drawable calls in MainActivity.kt")
+              print("Applied Icon(...) patch to MainActivity.kt")
               upd_lines = updated.splitlines()
               if len(upd_lines) >= 108:
                   u108 = upd_lines[107]
-                  start = max(0, 589 - 120)
-                  end = min(len(u108), 589 + 120)
+                  start = max(0, 589 - 150)
+                  end = min(len(u108), 589 + 150)
                   print(f"=== Line 108 slice [{start}:{end}] AFTER patch ===")
                   print(u108[start:end])
           else:
-              print("No automatic Icon(R.drawable.*, ...) pattern matched; check slice above.")
+              print("No regex matched; check slice above.")
           EOF
           python3 /tmp/patch_main_activity_icon.py
 
