@@ -1,114 +1,343 @@
-name: Build KrolekMusic APK
+name: Build KrolekMusic Android Application (Full Pipeline)
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches:
+      - "main"
+      - "master"
+    paths:
+      - "**/*.zip"
+      - "**/*.kt"
+      - "**/*.kts"
+      - "**/*.xml"
+      - ".github/workflows/build.yml"
   pull_request:
-    branches: [ "main", "master" ]
+    branches:
+      - "main"
+      - "master"
   workflow_dispatch:
+    inputs:
+      build_release_unsigned:
+        description: "Also assemble unsigned Release APK"
+        required: false
+        default: true
+        type: boolean
+      run_lint_checks:
+        description: "Run Android Lint checks before APK packaging"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "17"
+  JAVA_DISTRIBUTION: "temurin"
+  ARCHIVE_PATTERN: "KrolekMusic_App_v2*.zip"
+  UNPACK_ROOT: "_unpacked"
+  EXPECTED_MODULE_NAME: "KrolekMusic"
+  PACKAGE_NAMESPACE_PATH: "app/src/main/java/ru/krolek/music"
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8"
+
 jobs:
-  build:
+  validate-and-build-apk:
+    name: Unpack, Patch, Verify & Assemble APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout repository
+      - name: 1. Checkout repository contents
         uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
         with:
-          java-version: "17"
-          distribution: "temurin"
+          fetch-depth: 1
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Unpack archive and configure project
+      - name: 2. Inspect repository root and locate project archive
+        id: locate_archive
+        shell: bash
         run: |
-          set -e
-          ZIP_PATH="$(find . -maxdepth 3 \( -name "KrolekMusic_App_v2.zip" -o -name "KrolekMusic_App_v2*.zip" \) | head -n 1)"
-          if [ -z "$ZIP_PATH" ]; then
-            echo "Archive not found in repository:"
-            ls -la
+          set -euo pipefail
+          echo "=== Repository Workspace Info ==="
+          echo "Workspace directory: $(pwd)"
+          echo "Runner OS: $(uname -a)"
+          ls -la
+
+          ZIP_PATH="$(find . -maxdepth 3 -type f -name "${ARCHIVE_PATTERN}" | sort | head -n 1)"
+          if [ -z "${ZIP_PATH}" ]; then
+            echo "::error::Archive matching '${ARCHIVE_PATTERN}' was not found in repository."
+            find . -maxdepth 3 -not -path '*/.*'
             exit 1
           fi
 
-          rm -rf _unpacked
-          mkdir -p _unpacked
-          unzip -oq "$ZIP_PATH" -d _unpacked
+          ZIP_SIZE_BYTES="$(wc -c < "${ZIP_PATH}" | tr -d ' ')"
+          echo "Found archive: ${ZIP_PATH} (${ZIP_SIZE_BYTES} bytes)"
+          echo "zip_path=${ZIP_PATH}" >> "$GITHUB_OUTPUT"
+          echo "ZIP_PATH=${ZIP_PATH}" >> "$GITHUB_ENV"
 
-          if [ -d "_unpacked/KrolekMusic" ]; then
-            PROJECT_DIR="_unpacked/KrolekMusic"
+      - name: 3. Set up Java Development Kit (JDK 17 Temurin)
+        uses: actions/setup-java@v5
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+
+      - name: 4. Verify Java and preinstalled Android SDK environment
+        id: verify_sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Java Version ==="
+          java -version
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "${SDK_ROOT}" ]; then
+            echo "::error::Android SDK directory not found at ${SDK_ROOT}"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "sdk_root=${SDK_ROOT}" >> "$GITHUB_OUTPUT"
+
+          echo "=== Installed Android SDK Platforms ==="
+          ls -la "${SDK_ROOT}/platforms" || true
+
+          echo "=== Installed Android SDK Build-Tools ==="
+          ls -la "${SDK_ROOT}/build-tools" || true
+
+      - name: 5. Set up Gradle build system
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 6. Unpack archive and validate project file tree
+        id: unpack_project
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${UNPACK_ROOT}"
+          mkdir -p "${UNPACK_ROOT}"
+
+          echo "Extracting ${ZIP_PATH} into ${UNPACK_ROOT}..."
+          unzip -oq "${ZIP_PATH}" -d "${UNPACK_ROOT}"
+
+          echo "=== Extracted Directory Tree ==="
+          find "${UNPACK_ROOT}" -maxdepth 6 | sort
+
+          if [ -d "${UNPACK_ROOT}/${EXPECTED_MODULE_NAME}" ]; then
+            PROJECT_DIR="${UNPACK_ROOT}/${EXPECTED_MODULE_NAME}"
           else
-            FOUND_BUILD="$(find _unpacked -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" -o -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)"
-            if [ -z "$FOUND_BUILD" ]; then
-              echo "Gradle project files not found inside archive:"
-              find _unpacked -maxdepth 4
+            FOUND_BUILD="$(find "${UNPACK_ROOT}" -maxdepth 4 \( -name "build.gradle.kts" -o -name "build.gradle" -o -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)"
+            if [ -z "${FOUND_BUILD}" ]; then
+              echo "::error::No Gradle build or settings files found inside ${ZIP_PATH}"
               exit 1
             fi
-            PROJECT_DIR="$(dirname "$FOUND_BUILD")"
+            PROJECT_DIR="$(dirname "${FOUND_BUILD}")"
           fi
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "sdk.dir=$SDK_ROOT" > "$PROJECT_DIR/local.properties"
+          echo "Resolved PROJECT_DIR=${PROJECT_DIR}"
+          echo "PROJECT_DIR=${PROJECT_DIR}" >> "$GITHUB_ENV"
+          echo "project_dir=${PROJECT_DIR}" >> "$GITHUB_OUTPUT"
 
-      - name: Fix Ui.kt line 87 Context argument
+          echo "=== Generating local.properties for Android SDK ==="
+          printf "sdk.dir=%s\n" "${ANDROID_HOME}" > "${PROJECT_DIR}/local.properties"
+          cat "${PROJECT_DIR}/local.properties"
+
+      - name: 7. Inspect Gradle configuration, Manifest, and Kotlin sources
+        shell: bash
         run: |
-          set -e
-          UI_FILE="${{ env.PROJECT_DIR }}/app/src/main/java/ru/krolek/music/Ui.kt"
-          echo "=== Before fix (lines 84-90) ==="
-          nl -ba "$UI_FILE" | sed -n '84,90p'
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
+
+          echo "=== Root settings.gradle(.kts) ==="
+          cat settings.gradle.kts 2>/dev/null || cat settings.gradle 2>/dev/null || echo "No settings.gradle found"
+
+          echo "=== Root build.gradle(.kts) ==="
+          cat build.gradle.kts 2>/dev/null || cat build.gradle 2>/dev/null || echo "No root build.gradle found"
+
+          echo "=== App module build.gradle(.kts) ==="
+          cat app/build.gradle.kts 2>/dev/null || cat app/build.gradle 2>/dev/null || echo "No app build.gradle found"
+
+          echo "=== gradle.properties ==="
+          cat gradle.properties 2>/dev/null || echo "No gradle.properties found"
+
+          echo "=== AndroidManifest.xml ==="
+          cat app/src/main/AndroidManifest.xml 2>/dev/null || echo "No AndroidManifest.xml found"
+
+          echo "=== Kotlin source files count ==="
+          find app/src/main/java -type f -name "*.kt" | sort
+
+      - name: 8. Apply automated source compatibility fixes (Ui.kt & Kotlin syntax)
+        shell: bash
+        run: |
+          set -euo pipefail
+          UI_FILE="${PROJECT_DIR}/${PACKAGE_NAMESPACE_PATH}/Ui.kt"
+
+          if [ ! -f "${UI_FILE}" ]; then
+            echo "::warning::Ui.kt not found at ${UI_FILE}, skipping source patch."
+            exit 0
+          fi
+
+          echo "=== Ui.kt lines 75-100 BEFORE automated fix ==="
+          nl -ba "${UI_FILE}" | sed -n '75,100p'
 
           python3 - <<'PY'
-from pathlib import Path
-import re
+          from pathlib import Path
+          import os
+          import re
 
-p = Path("${{ env.PROJECT_DIR }}/app/src/main/java/ru/krolek/music/Ui.kt")
-lines = p.read_text(encoding="utf-8").splitlines()
+          project_dir = os.environ["PROJECT_DIR"]
+          ns_path = os.environ["PACKAGE_NAMESPACE_PATH"]
+          ui_path = Path(project_dir) / ns_path / "Ui.kt"
 
-if len(lines) >= 87:
-    line = lines[86]
-    # Insert `context, ` as first arg in calls like fn(16, ...) when a numeric literal appears where Context is expected
-    fixed = re.sub(r'([A-Za-z_][A-Za-z0-9_]*)\(\s*(\d+(?:\.\d+)?)', r'\1(context, \2', line)
-    if fixed != line:
-        lines[86] = fixed
-        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
-PY
+          content = ui_path.read_text(encoding="utf-8")
+          lines = content.splitlines()
 
-          echo "=== After fix (lines 84-90) ==="
-          nl -ba "$UI_FILE" | sed -n '84,90p'
+          # Inspect helper signatures in Ui.kt to detect functions taking (Context, Int/Float)
+          sig_matches = re.findall(
+              r'fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*:\s*Context\s*,\s*v\s*:\s*(?:Int|Float|Double|Number)',
+              content
+          )
+          target_funcs = set(sig_matches) if sig_matches else {"dp", "sp", "px"}
 
-      - name: Assemble Debug APK
+          patched_count = 0
+          for idx, line in enumerate(lines):
+              updated = line
+              for fn in target_funcs:
+                  # Replace fn(16) -> fn(context, 16) when called with numeric literal as 1st arg
+                  pattern = rf'\b({re.escape(fn)})\(\s*(-?\d+(?:\.\d+)?f?)\s*\)'
+                  updated = re.sub(pattern, r'\1(context, \2)', updated)
+              if updated != line:
+                  print(f"Patched Ui.kt line {idx + 1}:")
+                  print(f"  - {line}")
+                  print(f"  + {updated}")
+                  lines[idx] = updated
+                  patched_count += 1
+
+          if patched_count > 0:
+              ui_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+              print(f"Total lines patched in Ui.kt: {patched_count}")
+          else:
+              print("No matching single-argument calls found to patch in Ui.kt.")
+          PY
+
+          echo "=== Ui.kt lines 75-100 AFTER automated fix ==="
+          nl -ba "${UI_FILE}" | sed -n '75,100p'
+
+      - name: 9. Run optional Android Lint static analysis
+        if: ${{ inputs.run_lint_checks == true }}
+        shell: bash
         run: |
-          set -o pipefail
-          cd "${{ env.PROJECT_DIR }}"
-
-          LOG_FILE="$RUNNER_TEMP/gradle-build.log"
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee "$LOG_FILE"
-            EXIT_CODE=$?
+            ./gradlew lintDebug --no-daemon --console=plain || true
           else
-            gradle assembleDebug --no-daemon --console=plain 2>&1 | tee "$LOG_FILE"
-            EXIT_CODE=$?
+            gradle lintDebug --no-daemon --console=plain || true
           fi
 
-          if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== Errors ==="
-            grep -E "(^e:|> Task .* FAILED|What went wrong:|Caused by:)" "$LOG_FILE" | head -n 40 || true
-            exit $EXIT_CODE
+      - name: 10. Assemble Debug APK
+        id: build_debug
+        shell: bash
+        run: |
+          set -o pipefail
+          cd "${PROJECT_DIR}"
+
+          mkdir -p build-logs
+          DEBUG_LOG="build-logs/assemble-debug.log"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
           fi
 
-      - name: Upload Debug APK artifact
+          echo "Running ${GRADLE_CMD} assembleDebug..."
+          ${GRADLE_CMD} assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee "${DEBUG_LOG}"
+          EXIT_CODE=$?
+
+          if [ ${EXIT_CODE} -ne 0 ]; then
+            echo "::error::Debug APK compilation failed with exit code ${EXIT_CODE}"
+            echo "=== Kotlin Compiler & Gradle Task Errors ==="
+            grep -E "(^e:|> Task .* FAILED|What went wrong:|Caused by:|Unresolved reference|Type mismatch)" "${DEBUG_LOG}" | head -n 60 || true
+            exit ${EXIT_CODE}
+          fi
+
+          echo "=== Debug APK Outputs ==="
+          find app/build/outputs/apk/debug -type f -name "*.apk" -exec ls -lh {} +
+
+      - name: 11. Assemble Unsigned Release APK (if enabled)
+        if: ${{ inputs.build_release_unsigned != false }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          cd "${PROJECT_DIR}"
+
+          mkdir -p build-logs
+          RELEASE_LOG="build-logs/assemble-release.log"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+
+          echo "Running ${GRADLE_CMD} assembleRelease..."
+          ${GRADLE_CMD} assembleRelease --no-daemon --console=plain 2>&1 | tee "${RELEASE_LOG}"
+
+          echo "=== Release APK Outputs (if generated) ==="
+          find app/build/outputs/apk/release -type f -name "*.apk" -exec ls -lh {} + || true
+
+      - name: 12. Verify generated APK packages with apkanalyzer / aapt2
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
+
+          DEBUG_APK="$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1)"
+          if [ -z "${DEBUG_APK}" ]; then
+            echo "::error::No Debug APK found after build!"
+            exit 1
+          fi
+
+          echo "Verified Debug APK path: ${DEBUG_APK}"
+          sha256sum "${DEBUG_APK}"
+
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          if [ -n "${BUILD_TOOLS_DIR}" ] && [ -x "${BUILD_TOOLS_DIR}/aapt2" ]; then
+            echo "=== APK Badging Info (aapt2) ==="
+            "${BUILD_TOOLS_DIR}/aapt2" dump badging "${DEBUG_APK}" | head -n 25 || true
+          fi
+
+      - name: 13. Upload Build Logs on failure or completion
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KrolekMusic-build-logs
+          path: |
+            ${{ env.PROJECT_DIR }}/build-logs/*.log
+            ${{ env.PROJECT_DIR }}/app/build/reports/**
+          if-no-files-found: ignore
+
+      - name: 14. Upload Debug APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: KrolekMusic-debug-apk
           path: |
             ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
-            _unpacked/**/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: 15. Upload Unsigned Release APK artifact (if built)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KrolekMusic-release-unsigned-apk
+          path: |
+            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
