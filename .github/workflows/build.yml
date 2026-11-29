@@ -61,8 +61,8 @@ jobs:
         run: |
           UI_FILE="${{ env.PROJECT_DIR }}/app/src/main/java/ru/krolek/music/Ui.kt"
           if [ -f "$UI_FILE" ]; then
-            echo "=== Ui.kt lines 80-95 ==="
-            nl -ba "$UI_FILE" | sed -n '80,95p'
+            echo "=== Ui.kt lines 75-100 ==="
+            nl -ba "$UI_FILE" | sed -n '75,100p'
           fi
 
       - name: Assemble Debug APK
@@ -81,10 +81,10 @@ jobs:
           fi
 
           if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== Compiler & task errors ==="
-            grep -n -E "(^e:|FAILURE:|What went wrong:|Execution failed for task|A failure occurred)" "$LOG_FILE" || true
-            echo "=== Context around FAILURE ==="
-            grep -n -C 8 "FAILURE:" "$LOG_FILE" || true
+            echo "=== Errors before FAILURE ==="
+            grep -E "(^e:|> Task .* FAILED|A failure occurred|Caused by:)" "$LOG_FILE" | head -n 50 || true
+            echo "=== FAILURE section ==="
+            awk '/FAILURE: Build failed with an exception\./{found=1} found{print}' "$LOG_FILE" | head -n 40 || true
             exit $EXIT_CODE
           fi
 
