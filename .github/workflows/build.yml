@@ -176,7 +176,69 @@ jobs:
           EOF
           python3 /tmp/align_jvm_17.py
 
-      - name: 8. Inspect Gradle configuration, Manifest, Assets, and Sources
+      - name: 8. Inspect and patch MainActivity.kt Icon() overload error around 108:590
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > /tmp/patch_main_activity_icon.py
+          from pathlib import Path
+          import os
+          import re
+
+          main_kt = Path(os.environ["PROJECT_DIR"]) / os.environ["PACKAGE_NAMESPACE_PATH"] / "MainActivity.kt"
+          if not main_kt.exists():
+              print(f"MainActivity.kt not found at {main_kt}")
+              raise SystemExit(0)
+
+          text = main_kt.read_text(encoding="utf-8")
+          lines = text.splitlines()
+
+          if len(lines) >= 108:
+              line108 = lines[107]
+              start = max(0, 589 - 120)
+              end = min(len(line108), 589 + 120)
+              print(f"=== Line 108 slice [{start}:{end}] BEFORE patch ===")
+              print(line108[start:end])
+
+          # Ensure painterResource import exists if needed
+          if "painterResource" not in text and "R.drawable." in text:
+              text = re.sub(
+                  r'(import androidx\.compose\.ui\.res\.)',
+                  r'import androidx.compose.ui.res.painterResource\n\1',
+                  text,
+                  count=1
+              )
+              if "import androidx.compose.ui.res.painterResource" not in text:
+                  text = re.sub(
+                      r'(package [^\n]+\n)',
+                      r'\1import androidx.compose.ui.res.painterResource\n',
+                      text,
+                      count=1
+                  )
+
+          # Fix Icon(R.drawable.xxx, ...) -> Icon(painter = painterResource(R.drawable.xxx), ...)
+          updated = re.sub(
+              r'\bIcon\(\s*(R\.drawable\.[A-Za-z0-9_]+)\s*,',
+              r'Icon(painter = painterResource(\1),',
+              text
+          )
+
+          if updated != text:
+              main_kt.write_text(updated, encoding="utf-8")
+              print("Patched Icon(...) drawable calls in MainActivity.kt")
+              upd_lines = updated.splitlines()
+              if len(upd_lines) >= 108:
+                  u108 = upd_lines[107]
+                  start = max(0, 589 - 120)
+                  end = min(len(u108), 589 + 120)
+                  print(f"=== Line 108 slice [{start}:{end}] AFTER patch ===")
+                  print(u108[start:end])
+          else:
+              print("No automatic Icon(R.drawable.*, ...) pattern matched; check slice above.")
+          EOF
+          python3 /tmp/patch_main_activity_icon.py
+
+      - name: 9. Inspect Gradle configuration, Manifest, Assets, and Sources
         shell: bash
         run: |
           set -euo pipefail
@@ -207,7 +269,7 @@ jobs:
           echo "=== Kotlin source files ==="
           find app/src/main/java -type f -name "*.kt" | sort
 
-      - name: 9. Run optional Android Lint static analysis
+      - name: 10. Run optional Android Lint static analysis
         if: ${{ inputs.run_lint_checks == true }}
         shell: bash
         run: |
@@ -220,7 +282,7 @@ jobs:
             gradle lintDebug --no-daemon --console=plain || true
           fi
 
-      - name: 10. Assemble Debug APK
+      - name: 11. Assemble Debug APK
         id: build_debug
         shell: bash
         run: |
@@ -253,7 +315,7 @@ jobs:
           echo "=== Debug APK Outputs ==="
           find app/build/outputs/apk/debug -type f -name "*.apk" -exec ls -lh {} +
 
-      - name: 11. Assemble Unsigned Release APK (if enabled)
+      - name: 12. Assemble Unsigned Release APK (if enabled)
         if: ${{ inputs.build_release_unsigned != false }}
         continue-on-error: true
         shell: bash
@@ -277,7 +339,7 @@ jobs:
           echo "=== Release APK Outputs (if generated) ==="
           find app/build/outputs/apk/release -type f -name "*.apk" -exec ls -lh {} + || true
 
-      - name: 12. Verify generated APK package with aapt2 & sha256sum
+      - name: 13. Verify generated APK package with aapt2 & sha256sum
         shell: bash
         run: |
           set -euo pipefail
@@ -298,7 +360,7 @@ jobs:
             "${BUILD_TOOLS_DIR}/aapt2" dump badging "${DEBUG_APK}" | head -n 25 || true
           fi
 
-      - name: 13. Upload Build Logs on failure or completion
+      - name: 14. Upload Build Logs on failure or completion
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -308,7 +370,7 @@ jobs:
             ${{ env.PROJECT_DIR }}/app/build/reports/**
           if-no-files-found: ignore
 
-      - name: 14. Upload Debug APK artifact
+      - name: 15. Upload Debug APK artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
@@ -317,7 +379,7 @@ jobs:
             ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: 15. Upload Unsigned Release APK artifact (if built)
+      - name: 16. Upload Unsigned Release APK artifact (if built)
         if: success()
         uses: actions/upload-artifact@v4
         with:
