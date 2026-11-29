@@ -46,7 +46,7 @@ env:
 
 jobs:
   validate-and-build-apk:
-    name: Unpack, Verify & Assemble APK
+    name: Unpack, Patch, Verify & Assemble APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -144,29 +144,69 @@ jobs:
           printf "sdk.dir=%s\n" "${ANDROID_HOME}" > "${PROJECT_DIR}/local.properties"
           cat "${PROJECT_DIR}/local.properties"
 
-      - name: 7. Inspect Gradle configuration, Manifest, Assets, and search for 'vert{}'
+      - name: 7. Align Java and Kotlin JVM target to 17 in Gradle scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+
+          project_dir = Path(os.environ["PROJECT_DIR"])
+          for gradle_file in [project_dir / "app" / "build.gradle.kts", project_dir / "build.gradle.kts"]:
+              if not gradle_file.exists():
+                  continue
+              text = gradle_file.read_text(encoding="utf-8")
+              updated = text
+
+              # Align JavaVersion references to VERSION_17
+              updated = re.sub(r'JavaVersion\.VERSION_1_[89]', 'JavaVersion.VERSION_17', updated)
+              updated = re.sub(r'JavaVersion\.VERSION_11', 'JavaVersion.VERSION_17', updated)
+
+              # Align jvmTarget strings to "17"
+              updated = re.sub(r'jvmTarget\s*=\s*"(1\.8|8|11)"', 'jvmTarget = "17"', updated)
+
+              # Ensure compileOptions has Java 17 if missing inside android { ... }
+              if gradle_file.name == "build.gradle.kts" and gradle_file.parent.name == "app":
+                  if "compileOptions" not in updated and "android {" in updated:
+                      compile_block = """
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+"""
+                      updated = re.sub(r'(android\s*\{)', r'\1' + compile_block, updated, count=1)
+
+              if updated != text:
+                  gradle_file.write_text(updated, encoding="utf-8")
+                  print(f"Updated JVM target settings in {gradle_file}")
+                  print(updated)
+          PY
+
+      - name: 8. Inspect Gradle configuration, Manifest, Assets, and Sources
         shell: bash
         run: |
           set -euo pipefail
           cd "${PROJECT_DIR}"
 
-          echo "=== Searching for 'vert' across project files ==="
-          grep -rn "vert" . --exclude-dir=".gradle" --exclude-dir="build" || echo "No literal 'vert' found in project files"
+          echo "=== README.md ==="
+          cat README.md 2>/dev/null || echo "No README.md found"
 
           echo "=== Root settings.gradle(.kts) ==="
-          nl -ba settings.gradle.kts 2>/dev/null || nl -ba settings.gradle 2>/dev/null || echo "No settings.gradle found"
+          cat settings.gradle.kts 2>/dev/null || cat settings.gradle 2>/dev/null || echo "No settings.gradle found"
 
           echo "=== Root build.gradle(.kts) ==="
-          nl -ba build.gradle.kts 2>/dev/null || nl -ba build.gradle 2>/dev/null || echo "No root build.gradle found"
+          cat build.gradle.kts 2>/dev/null || cat build.gradle 2>/dev/null || echo "No root build.gradle found"
 
           echo "=== App module build.gradle(.kts) ==="
-          nl -ba app/build.gradle.kts 2>/dev/null || nl -ba app/build.gradle 2>/dev/null || echo "No app build.gradle found"
+          cat app/build.gradle.kts 2>/dev/null || cat app/build.gradle 2>/dev/null || echo "No app build.gradle found"
 
           echo "=== gradle.properties ==="
-          nl -ba gradle.properties 2>/dev/null || echo "No gradle.properties found"
+          cat gradle.properties 2>/dev/null || echo "No gradle.properties found"
 
           echo "=== AndroidManifest.xml ==="
-          nl -ba app/src/main/AndroidManifest.xml 2>/dev/null || echo "No AndroidManifest.xml found"
+          cat app/src/main/AndroidManifest.xml 2>/dev/null || echo "No AndroidManifest.xml found"
 
           echo "=== Assets (demo_music & resources) ==="
           find app/src/main/assets -type f 2>/dev/null | sort || true
@@ -175,7 +215,7 @@ jobs:
           echo "=== Kotlin source files ==="
           find app/src/main/java -type f -name "*.kt" | sort
 
-      - name: 8. Run optional Android Lint static analysis
+      - name: 9. Run optional Android Lint static analysis
         if: ${{ inputs.run_lint_checks == true }}
         shell: bash
         run: |
@@ -188,7 +228,7 @@ jobs:
             gradle lintDebug --no-daemon --console=plain || true
           fi
 
-      - name: 9. Assemble Debug APK
+      - name: 10. Assemble Debug APK
         id: build_debug
         shell: bash
         run: |
@@ -214,14 +254,14 @@ jobs:
             echo "=== Lines around failure ==="
             grep -n -C 15 "FAILURE: Build failed with an exception" "${DEBUG_LOG}" | head -n 45 || true
             echo "=== Compiler / Task / Exception lines ==="
-            grep -n -E "(^e:|> Task .* FAILED|What went wrong:|Task '.*' not found|Caused by:|Unresolved reference|Type mismatch|Could not resolve)" "${DEBUG_LOG}" | head -n 60 || true
+            grep -n -E "(^e:|> Task .* FAILED|What went wrong:|Task '.*' not found|Inconsistent JVM-target|Caused by:|Unresolved reference|Type mismatch|Could not resolve)" "${DEBUG_LOG}" | head -n 60 || true
             exit ${EXIT_CODE}
           fi
 
           echo "=== Debug APK Outputs ==="
           find app/build/outputs/apk/debug -type f -name "*.apk" -exec ls -lh {} +
 
-      - name: 10. Assemble Unsigned Release APK (if enabled)
+      - name: 11. Assemble Unsigned Release APK (if enabled)
         if: ${{ inputs.build_release_unsigned != false }}
         continue-on-error: true
         shell: bash
@@ -245,7 +285,7 @@ jobs:
           echo "=== Release APK Outputs (if generated) ==="
           find app/build/outputs/apk/release -type f -name "*.apk" -exec ls -lh {} + || true
 
-      - name: 11. Verify generated APK package with aapt2 & sha256sum
+      - name: 12. Verify generated APK package with aapt2 & sha256sum
         shell: bash
         run: |
           set -euo pipefail
@@ -266,7 +306,7 @@ jobs:
             "${BUILD_TOOLS_DIR}/aapt2" dump badging "${DEBUG_APK}" | head -n 25 || true
           fi
 
-      - name: 12. Upload Build Logs on failure or completion
+      - name: 13. Upload Build Logs on failure or completion
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -276,7 +316,7 @@ jobs:
             ${{ env.PROJECT_DIR }}/app/build/reports/**
           if-no-files-found: ignore
 
-      - name: 13. Upload Debug APK artifact
+      - name: 14. Upload Debug APK artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
@@ -285,7 +325,7 @@ jobs:
             ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: 14. Upload Unsigned Release APK artifact (if built)
+      - name: 15. Upload Unsigned Release APK artifact (if built)
         if: success()
         uses: actions/upload-artifact@v4
         with:
