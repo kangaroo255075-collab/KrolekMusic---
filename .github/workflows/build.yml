@@ -206,7 +206,7 @@ jobs:
               print(f"=== Line 108 slice [{start}:{end}] BEFORE patch ===")
               print(line108[start:end])
 
-              icon_pos = line108.find("Icon(", max(0, 589 - 10))
+              icon_pos = line108.find("Icon(", max(0, 589 - 40))
               if icon_pos == -1:
                   icon_pos = line108.rfind("Icon(", 0, 595)
 
