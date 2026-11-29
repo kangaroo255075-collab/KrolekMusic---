@@ -243,10 +243,10 @@ jobs:
 
           if [ ${EXIT_CODE} -ne 0 ]; then
             echo "::error::Debug APK compilation failed with exit code ${EXIT_CODE}"
-            echo "=== Lines around failure ==="
-            grep -n -C 15 "FAILURE: Build failed with an exception" "${DEBUG_LOG}" | head -n 45 || true
-            echo "=== Compiler / Task / Exception lines ==="
-            grep -n -E "(^e:|> Task .* FAILED|What went wrong:|Task '.*' not found|Inconsistent JVM-target|Caused by:|Unresolved reference|Type mismatch|Could not resolve)" "${DEBUG_LOG}" | head -n 60 || true
+            echo "=== Kotlin Compiler Errors (all lines with .kt: or e:) ==="
+            grep -n -E "(\.kt:[0-9]+:|^[[:space:]]*e:[[:space:]]|Unresolved reference|Type mismatch|None of the following functions|Expecting|Unexpected)" "${DEBUG_LOG}" | head -n 80 || true
+            echo "=== Lines around :app:compileDebugKotlin FAILED ==="
+            grep -n -C 15 ":app:compileDebugKotlin FAILED" "${DEBUG_LOG}" | head -n 50 || true
             exit ${EXIT_CODE}
           fi
 
