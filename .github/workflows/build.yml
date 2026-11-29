@@ -148,7 +148,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          cat <<'EOF' > /tmp/align_jvm_17.py
           from pathlib import Path
           import os
           import re
@@ -160,29 +160,21 @@ jobs:
               text = gradle_file.read_text(encoding="utf-8")
               updated = text
 
-              # Align JavaVersion references to VERSION_17
               updated = re.sub(r'JavaVersion\.VERSION_1_[89]', 'JavaVersion.VERSION_17', updated)
               updated = re.sub(r'JavaVersion\.VERSION_11', 'JavaVersion.VERSION_17', updated)
-
-              # Align jvmTarget strings to "17"
               updated = re.sub(r'jvmTarget\s*=\s*"(1\.8|8|11)"', 'jvmTarget = "17"', updated)
 
-              # Ensure compileOptions has Java 17 if missing inside android { ... }
               if gradle_file.name == "build.gradle.kts" and gradle_file.parent.name == "app":
                   if "compileOptions" not in updated and "android {" in updated:
-                      compile_block = """
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-"""
+                      compile_block = "\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n"
                       updated = re.sub(r'(android\s*\{)', r'\1' + compile_block, updated, count=1)
 
               if updated != text:
                   gradle_file.write_text(updated, encoding="utf-8")
                   print(f"Updated JVM target settings in {gradle_file}")
                   print(updated)
-          PY
+          EOF
+          python3 /tmp/align_jvm_17.py
 
       - name: 8. Inspect Gradle configuration, Manifest, Assets, and Sources
         shell: bash
