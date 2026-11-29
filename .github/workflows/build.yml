@@ -30,13 +30,14 @@ jobs:
       - name: Unpack archive and configure project
         run: |
           set -e
-          ZIP_PATH="$(find . -maxdepth 3 -name "KrolekMusic_App_v2.zip" | head -n 1)"
+          ZIP_PATH="$(find . -maxdepth 3 \( -name "KrolekMusic_App_v2.zip" -o -name "KrolekMusic_App_v2*.zip" \) | head -n 1)"
           if [ -z "$ZIP_PATH" ]; then
-            echo "Archive KrolekMusic_App_v2.zip not found in repository:"
+            echo "Archive not found in repository:"
             ls -la
             exit 1
           fi
 
+          echo "Using archive: $ZIP_PATH"
           rm -rf _unpacked
           mkdir -p _unpacked
           unzip -oq "$ZIP_PATH" -d _unpacked
@@ -54,21 +55,31 @@ jobs:
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Resolved project directory: $PROJECT_DIR"
+
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "sdk.dir=$SDK_ROOT" > "$PROJECT_DIR/local.properties"
+
+      - name: Inspect Ui.kt around line 87
+        run: |
+          UI_FILE="${{ env.PROJECT_DIR }}/app/src/main/java/ru/krolek/music/Ui.kt"
+          if [ -f "$UI_FILE" ]; then
+            echo "=== Ui.kt lines 80-95 ==="
+            nl -ba "$UI_FILE" | sed -n '80,95p'
+          fi
 
       - name: Assemble Debug APK
         run: |
           set -o pipefail
-          cd "$PROJECT_DIR"
+          cd "${{ env.PROJECT_DIR }}"
 
           LOG_FILE="$RUNNER_TEMP/gradle-build.log"
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee "$LOG_FILE"
+            ./gradlew assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee "$LOG_FILE"
             EXIT_CODE=$?
           else
-            gradle assembleDebug --no-daemon --console=plain 2>&1 | tee "$LOG_FILE"
+            gradle assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee "$LOG_FILE"
             EXIT_CODE=$?
           fi
 
