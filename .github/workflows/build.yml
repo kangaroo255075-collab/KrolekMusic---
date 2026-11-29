@@ -7,34 +7,49 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: KrolekMusic
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Inspect workspace structure
+        run: |
+          pwd
+          ls -la
+          if [ -d "KrolekMusic" ]; then
+            echo "--- KrolekMusic directory ---"
+            ls -la KrolekMusic
+          fi
+
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: "17"
           distribution: "temurin"
-          cache: "gradle"
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Assemble Debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        working-directory: KrolekMusic
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --stacktrace
+          else
+            gradle assembleDebug --stacktrace
+          fi
 
-      - name: Upload Debug APK
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: KrolekMusic-debug-apk
