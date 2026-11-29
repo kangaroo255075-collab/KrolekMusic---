@@ -119,7 +119,7 @@ jobs:
           rm -rf "${UNPACK_ROOT}"
           mkdir -p "${UNPACK_ROOT}"
 
-          echo "Extracting ${ZIP_PATH} into${UNPACK_ROOT}..."
+          echo "Extracting ${ZIP_PATH} into ${UNPACK_ROOT}..."
           unzip -oq "${ZIP_PATH}" -d "${UNPACK_ROOT}"
 
           echo "=== Extracted Directory Tree ==="
@@ -144,29 +144,29 @@ jobs:
           printf "sdk.dir=%s\n" "${ANDROID_HOME}" > "${PROJECT_DIR}/local.properties"
           cat "${PROJECT_DIR}/local.properties"
 
-      - name: 7. Inspect Gradle configuration, Manifest, Assets, and Sources
+      - name: 7. Inspect Gradle configuration, Manifest, Assets, and search for 'vert{}'
         shell: bash
         run: |
           set -euo pipefail
           cd "${PROJECT_DIR}"
 
-          echo "=== README.md ==="
-          cat README.md 2>/dev/null || echo "No README.md found"
+          echo "=== Searching for 'vert' across project files ==="
+          grep -rn "vert" . --exclude-dir=".gradle" --exclude-dir="build" || echo "No literal 'vert' found in project files"
 
           echo "=== Root settings.gradle(.kts) ==="
-          cat settings.gradle.kts 2>/dev/null || cat settings.gradle 2>/dev/null || echo "No settings.gradle found"
+          nl -ba settings.gradle.kts 2>/dev/null || nl -ba settings.gradle 2>/dev/null || echo "No settings.gradle found"
 
           echo "=== Root build.gradle(.kts) ==="
-          cat build.gradle.kts 2>/dev/null || cat build.gradle 2>/dev/null || echo "No root build.gradle found"
+          nl -ba build.gradle.kts 2>/dev/null || nl -ba build.gradle 2>/dev/null || echo "No root build.gradle found"
 
           echo "=== App module build.gradle(.kts) ==="
-          cat app/build.gradle.kts 2>/dev/null || cat app/build.gradle 2>/dev/null || echo "No app build.gradle found"
+          nl -ba app/build.gradle.kts 2>/dev/null || nl -ba app/build.gradle 2>/dev/null || echo "No app build.gradle found"
 
           echo "=== gradle.properties ==="
-          cat gradle.properties 2>/dev/null || echo "No gradle.properties found"
+          nl -ba gradle.properties 2>/dev/null || echo "No gradle.properties found"
 
           echo "=== AndroidManifest.xml ==="
-          cat app/src/main/AndroidManifest.xml 2>/dev/null || echo "No AndroidManifest.xml found"
+          nl -ba app/src/main/AndroidManifest.xml 2>/dev/null || echo "No AndroidManifest.xml found"
 
           echo "=== Assets (demo_music & resources) ==="
           find app/src/main/assets -type f 2>/dev/null | sort || true
@@ -206,7 +206,7 @@ jobs:
           fi
 
           echo "Running ${GRADLE_CMD} assembleDebug..."
-          ${GRADLE_CMD} assembleDebug --no-daemon --console=plain 2>&1 \vert{} tee "${DEBUG_LOG}"
+          ${GRADLE_CMD} assembleDebug --no-daemon --console=plain 2>&1 | tee "${DEBUG_LOG}"
           EXIT_CODE=$?
 
           if [ ${EXIT_CODE} -ne 0 ]; then
@@ -214,7 +214,7 @@ jobs:
             echo "=== Lines around failure ==="
             grep -n -C 15 "FAILURE: Build failed with an exception" "${DEBUG_LOG}" | head -n 45 || true
             echo "=== Compiler / Task / Exception lines ==="
-            grep -n -E "(^e:|> Task .* FAILED|What went wrong:|Caused by:|Unresolved reference|Type mismatch|Could not resolve)" "${DEBUG_LOG}" | head -n 60 || true
+            grep -n -E "(^e:|> Task .* FAILED|What went wrong:|Task '.*' not found|Caused by:|Unresolved reference|Type mismatch|Could not resolve)" "${DEBUG_LOG}" | head -n 60 || true
             exit ${EXIT_CODE}
           fi
 
@@ -227,4 +227,69 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cd "${
+          cd "${PROJECT_DIR}"
+
+          mkdir -p build-logs
+          RELEASE_LOG="build-logs/assemble-release.log"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+
+          echo "Running ${GRADLE_CMD} assembleRelease..."
+          ${GRADLE_CMD} assembleRelease --no-daemon --console=plain 2>&1 | tee "${RELEASE_LOG}"
+
+          echo "=== Release APK Outputs (if generated) ==="
+          find app/build/outputs/apk/release -type f -name "*.apk" -exec ls -lh {} + || true
+
+      - name: 11. Verify generated APK package with aapt2 & sha256sum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
+
+          DEBUG_APK="$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1)"
+          if [ -z "${DEBUG_APK}" ]; then
+            echo "::error::No Debug APK found after build!"
+            exit 1
+          fi
+
+          echo "Verified Debug APK path: ${DEBUG_APK}"
+          sha256sum "${DEBUG_APK}"
+
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          if [ -n "${BUILD_TOOLS_DIR}" ] && [ -x "${BUILD_TOOLS_DIR}/aapt2" ]; then
+            echo "=== APK Badging Info (aapt2) ==="
+            "${BUILD_TOOLS_DIR}/aapt2" dump badging "${DEBUG_APK}" | head -n 25 || true
+          fi
+
+      - name: 12. Upload Build Logs on failure or completion
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KrolekMusic-23MB-build-logs
+          path: |
+            ${{ env.PROJECT_DIR }}/build-logs/*.log
+            ${{ env.PROJECT_DIR }}/app/build/reports/**
+          if-no-files-found: ignore
+
+      - name: 13. Upload Debug APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KrolekMusic-debug-apk
+          path: |
+            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: 14. Upload Unsigned Release APK artifact (if built)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KrolekMusic-release-unsigned-apk
+          path: |
+            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
