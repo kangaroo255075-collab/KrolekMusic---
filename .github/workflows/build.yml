@@ -206,7 +206,6 @@ jobs:
               print(f"=== Line 108 slice [{start}:{end}] BEFORE patch ===")
               print(line108[start:end])
 
-              # Find the exact Icon(...) call at or nearest to column 590 (index 589)
               icon_pos = line108.find("Icon(", max(0, 589 - 10))
               if icon_pos == -1:
                   icon_pos = line108.rfind("Icon(", 0, 595)
@@ -278,10 +277,8 @@ jobs:
                       for n, a in enumerate(args):
                           print(f"  arg[{n}]: {a}")
 
-                      # Normalize common invalid overload combinations
                       if args:
                           first = args[0]
-                          # Case A: R.drawable.* passed without painterResource(...)
                           if "R.drawable." in first and "painterResource" not in first:
                               raw_first = re.sub(r'^[a-zA-Z0-9_]+\s*=\s*', '', first)
                               args[0] = f"painter = painterResource({raw_first})"
@@ -290,7 +287,6 @@ jobs:
                                   lines = text.splitlines()
                                   line108 = lines[107]
 
-                          # Case B: Missing contentDescription before Modifier or Color
                           if len(args) >= 2 and "=" not in args[1]:
                               second = args[1]
                               if second != "null" and not second.startswith('"'):
@@ -299,13 +295,11 @@ jobs:
                                   else:
                                       args[1] = f"contentDescription = null, modifier = {second}"
 
-                          # Case C: 3rd positional arg is a Color without named tint=
                           if len(args) >= 3 and "=" not in args[2]:
                               third = args[2]
                               if any(k in third for k in ("Color", "colorScheme", "0x")):
                                   args[2] = f"tint = {third}"
 
-                          # Case D: Fallback replacement with standard Icons.Rounded.MusicNote if still invalid type (e.g. String/Int)
                           raw0 = re.sub(r'^[a-zA-Z0-9_]+\s*=\s*', '', args[0])
                           if raw0.startswith('"') or raw0.isdigit():
                               args[0] = "imageVector = Icons.Rounded.MusicNote"
@@ -407,7 +401,7 @@ jobs:
           if [ ${EXIT_CODE} -ne 0 ]; then
             echo "::error::Debug APK compilation failed with exit code ${EXIT_CODE}"
             echo "================ KOTLIN ERROR DETAILS ================"
-            grep -n -C 4 "e:" "${DEBUG_LOG}" | tail -n 80 || true
+            grep -n -C 5 "e:" "${DEBUG_LOG}" | tail -n 100 || true
             echo "================ GRADLE FAILURE SUMMARY ================"
             awk '/FAILURE: Build failed with an exception\./{found=1} found{print}' "${DEBUG_LOG}" | head -n 40 || true
             exit ${EXIT_CODE}
