@@ -119,7 +119,7 @@ jobs:
           rm -rf "${UNPACK_ROOT}"
           mkdir -p "${UNPACK_ROOT}"
 
-          echo "Extracting ${ZIP_PATH} into ${UNPACK_ROOT}..."
+          echo "Extracting ${ZIP_PATH} into${UNPACK_ROOT}..."
           unzip -oq "${ZIP_PATH}" -d "${UNPACK_ROOT}"
 
           echo "=== Extracted Directory Tree ==="
@@ -206,15 +206,15 @@ jobs:
           fi
 
           echo "Running ${GRADLE_CMD} assembleDebug..."
-          ${GRADLE_CMD} assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee "${DEBUG_LOG}"
+          ${GRADLE_CMD} assembleDebug --no-daemon --console=plain 2>&1 \vert{} tee "${DEBUG_LOG}"
           EXIT_CODE=$?
 
           if [ ${EXIT_CODE} -ne 0 ]; then
             echo "::error::Debug APK compilation failed with exit code ${EXIT_CODE}"
-            echo "=== Kotlin Compiler & Gradle Task Errors ==="
-            grep -E "(^e:|> Task .* FAILED|What went wrong:|Caused by:|Unresolved reference|Type mismatch)" "${DEBUG_LOG}" | head -n 60 || true
-            echo "=== FAILURE section ==="
-            awk '/FAILURE: Build failed with an exception\./{found=1} found{print}' "${DEBUG_LOG}" | head -n 40 || true
+            echo "=== Lines around failure ==="
+            grep -n -C 15 "FAILURE: Build failed with an exception" "${DEBUG_LOG}" | head -n 45 || true
+            echo "=== Compiler / Task / Exception lines ==="
+            grep -n -E "(^e:|> Task .* FAILED|What went wrong:|Caused by:|Unresolved reference|Type mismatch|Could not resolve)" "${DEBUG_LOG}" | head -n 60 || true
             exit ${EXIT_CODE}
           fi
 
@@ -227,69 +227,4 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cd "${PROJECT_DIR}"
-
-          mkdir -p build-logs
-          RELEASE_LOG="build-logs/assemble-release.log"
-
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-            GRADLE_CMD="./gradlew"
-          else
-            GRADLE_CMD="gradle"
-          fi
-
-          echo "Running ${GRADLE_CMD} assembleRelease..."
-          ${GRADLE_CMD} assembleRelease --no-daemon --console=plain 2>&1 | tee "${RELEASE_LOG}"
-
-          echo "=== Release APK Outputs (if generated) ==="
-          find app/build/outputs/apk/release -type f -name "*.apk" -exec ls -lh {} + || true
-
-      - name: 11. Verify generated APK package with aapt2 & sha256sum
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "${PROJECT_DIR}"
-
-          DEBUG_APK="$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1)"
-          if [ -z "${DEBUG_APK}" ]; then
-            echo "::error::No Debug APK found after build!"
-            exit 1
-          fi
-
-          echo "Verified Debug APK path: ${DEBUG_APK}"
-          sha256sum "${DEBUG_APK}"
-
-          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-          if [ -n "${BUILD_TOOLS_DIR}" ] && [ -x "${BUILD_TOOLS_DIR}/aapt2" ]; then
-            echo "=== APK Badging Info (aapt2) ==="
-            "${BUILD_TOOLS_DIR}/aapt2" dump badging "${DEBUG_APK}" | head -n 25 || true
-          fi
-
-      - name: 12. Upload Build Logs on failure or completion
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: KrolekMusic-23MB-build-logs
-          path: |
-            ${{ env.PROJECT_DIR }}/build-logs/*.log
-            ${{ env.PROJECT_DIR }}/app/build/reports/**
-          if-no-files-found: ignore
-
-      - name: 13. Upload Debug APK artifact
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: KrolekMusic-23MB-debug-apk
-          path: |
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-
-      - name: 14. Upload Unsigned Release APK artifact (if built)
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: KrolekMusic-23MB-release-unsigned-apk
-          path: |
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
-          if-no-files-found: ignore
+          cd "${
