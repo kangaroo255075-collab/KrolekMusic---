@@ -57,13 +57,31 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "sdk.dir=$SDK_ROOT" > "$PROJECT_DIR/local.properties"
 
-      - name: Inspect Ui.kt around line 87
+      - name: Fix Ui.kt line 87 Context argument
         run: |
+          set -e
           UI_FILE="${{ env.PROJECT_DIR }}/app/src/main/java/ru/krolek/music/Ui.kt"
-          if [ -f "$UI_FILE" ]; then
-            echo "=== Ui.kt lines 75-100 ==="
-            nl -ba "$UI_FILE" | sed -n '75,100p'
-          fi
+          echo "=== Before fix (lines 84-90) ==="
+          nl -ba "$UI_FILE" | sed -n '84,90p'
+
+          python3 - <<'PY'
+from pathlib import Path
+import re
+
+p = Path("${{ env.PROJECT_DIR }}/app/src/main/java/ru/krolek/music/Ui.kt")
+lines = p.read_text(encoding="utf-8").splitlines()
+
+if len(lines) >= 87:
+    line = lines[86]
+    # Insert `context, ` as first arg in calls like fn(16, ...) when a numeric literal appears where Context is expected
+    fixed = re.sub(r'([A-Za-z_][A-Za-z0-9_]*)\(\s*(\d+(?:\.\d+)?)', r'\1(context, \2', line)
+    if fixed != line:
+        lines[86] = fixed
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+
+          echo "=== After fix (lines 84-90) ==="
+          nl -ba "$UI_FILE" | sed -n '84,90p'
 
       - name: Assemble Debug APK
         run: |
@@ -81,10 +99,8 @@ jobs:
           fi
 
           if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== Errors before FAILURE ==="
-            grep -E "(^e:|> Task .* FAILED|A failure occurred|Caused by:)" "$LOG_FILE" | head -n 50 || true
-            echo "=== FAILURE section ==="
-            awk '/FAILURE: Build failed with an exception\./{found=1} found{print}' "$LOG_FILE" | head -n 40 || true
+            echo "=== Errors ==="
+            grep -E "(^e:|> Task .* FAILED|What went wrong:|Caused by:)" "$LOG_FILE" | head -n 40 || true
             exit $EXIT_CODE
           fi
 
