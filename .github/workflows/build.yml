@@ -8,78 +8,92 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
-      - name: Accept Android licenses
+      - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
+          gradle-version: "8.7"
 
-      - name: Apply real settings & fixes to sources
-        shell: python3
+      - name: Patch Kotlin sources and settings
+        shell: bash
         run: |
-          import os, glob
+          python3 - <<'EOF'
+          import glob
+          import os
 
           root = None
           for candidate in [".", "KrolekMusic"]:
               if os.path.isfile(os.path.join(candidate, "app/src/main/java/ru/krolek/music/SettingsScreen.kt")):
                   root = candidate
                   break
+
           if root is None:
-              for p in glob.glob("**/SettingsScreen.kt", recursive=True):
-                  marker = "/app/src/main/java/ru/krolek/music/SettingsScreen.kt"
-                  if p.endswith(marker):
-                      root = p[:-len(marker)]
+              marker = "/app/src/main/java/ru/krolek/music/SettingsScreen.kt"
+              for path in glob.glob("**/SettingsScreen.kt", recursive=True):
+                  norm = path.replace("\\", "/")
+                  if norm.endswith(marker):
+                      root = norm[: -len(marker)] or "."
                       break
-          assert root is not None, "Could not locate KrolekMusic project root"
+
+          if root is None:
+              raise RuntimeError("Could not locate KrolekMusic project root")
 
           pkg_dir = os.path.join(root, "app/src/main/java/ru/krolek/music")
 
-          def write_file(rel_path, content):
+          def write_file(rel_path: str, content: str) -> None:
               full = os.path.join(root, rel_path)
               os.makedirs(os.path.dirname(full), exist_ok=True)
-              with open(full, "w", encoding="utf-8") as f:
-                  f.write(content.lstrip("\n"))
+              with open(full, "w", encoding="utf-8") as handle:
+                  handle.write(content.lstrip("\n"))
 
-          # 1. Store.kt: settingBool, settingInt and version++ on settings change
+          # 1. Store.kt
           store_path = os.path.join(pkg_dir, "Store.kt")
-          with open(store_path, "r", encoding="utf-8") as f:
-              store = f.read()
-          old_s = """    // ---------- настройки ----------
-    fun setting(c: Context, k: String, def: String = ""): String = sp(c).getString("s.$k", def) ?: def
-    fun setSetting(c: Context, k: String, v: String) = sp(c).edit().putString("s.$k", v).apply()"""
-          new_s = """    // ---------- настройки ----------
-    fun setting(c: Context, k: String, def: String = ""): String = sp(c).getString("s.$k", def) ?: def
-    fun setSetting(c: Context, k: String, v: String) {
-        sp(c).edit().putString("s.$k", v).apply()
-        version++
-    }
+          with open(store_path, "r", encoding="utf-8") as handle:
+              store = handle.read()
 
-    fun settingBool(c: Context, k: String, def: Boolean = false): Boolean = sp(c).getBoolean("s.$k", def)
-    fun setSettingBool(c: Context, k: String, v: Boolean) {
-        sp(c).edit().putBoolean("s.$k", v).apply()
-        version++
-    }
-
-    fun settingInt(c: Context, k: String, def: Int = 0): Int = sp(c).getInt("s.$k", def)
-    fun setSettingInt(c: Context, k: String, v: Int) {
-        sp(c).edit().putInt("s.$k", v).apply()
-        version++
-    }"""
+          old_s = (
+              '    // ---------- настройки ----------\n'
+              '    fun setting(c: Context, k: String, def: String = ""): String = sp(c).getString("s.$k", def) ?: def\n'
+              '    fun setSetting(c: Context, k: String, v: String) = sp(c).edit().putString("s.$k", v).apply()'
+          )
+          new_s = (
+              '    // ---------- настройки ----------\n'
+              '    fun setting(c: Context, k: String, def: String = ""): String = sp(c).getString("s.$k", def) ?: def\n'
+              '    fun setSetting(c: Context, k: String, v: String) {\n'
+              '        sp(c).edit().putString("s.$k", v).apply()\n'
+              '        version++\n'
+              '    }\n\n'
+              '    fun settingBool(c: Context, k: String, def: Boolean = false): Boolean = sp(c).getBoolean("s.$k", def)\n'
+              '    fun setSettingBool(c: Context, k: String, v: Boolean) {\n'
+              '        sp(c).edit().putBoolean("s.$k", v).apply()\n'
+              '        version++\n'
+              '    }\n\n'
+              '    fun settingInt(c: Context, k: String, def: Int = 0): Int = sp(c).getInt("s.$k", def)\n'
+              '    fun setSettingInt(c: Context, k: String, v: Int) {\n'
+              '        sp(c).edit().putInt("s.$k", v).apply()\n'
+              '        version++\n'
+              '    }'
+          )
           if old_s in store:
               store = store.replace(old_s, new_s, 1)
-              with open(store_path, "w", encoding="utf-8") as f:
-                  f.write(store)
+              with open(store_path, "w", encoding="utf-8") as handle:
+                  handle.write(store)
 
-          # 2. Net.kt: safe activeNetwork check + isWifi
-          write_file("app/src/main/java/ru/krolek/music/Net.kt", """
+          # 2. Net.kt
+          write_file(
+              "app/src/main/java/ru/krolek/music/Net.kt",
+              """
 package ru.krolek.music
 
 import android.content.Context
@@ -100,10 +114,13 @@ object Net {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 }
-""")
+""",
+          )
 
-          # 3. ImageLoader.kt: load_covers toggle, clearCache(), cacheSizeKb()
-          write_file("app/src/main/java/ru/krolek/music/ImageLoader.kt", """
+          # 3. ImageLoader.kt
+          write_file(
+              "app/src/main/java/ru/krolek/music/ImageLoader.kt",
+              """
 package ru.krolek.music
 
 import android.graphics.Bitmap
@@ -115,7 +132,6 @@ import android.widget.ImageView
 import java.net.URL
 import java.util.concurrent.Executors
 
-/** Загрузчик обложек с кэшем в памяти и ограниченным числом потоков. */
 object ImageLoader {
     private val cache = object : LruCache<String, Bitmap>(
         ((Runtime.getRuntime().maxMemory() / 1024) / 8).toInt()
@@ -159,10 +175,13 @@ object ImageLoader {
         }
     }
 }
-""")
+""",
+          )
 
-          # 4. Library.kt: min_duration_sec filter + downloadsSizeBytes
-          write_file("app/src/main/java/ru/krolek/music/Library.kt", """
+          # 4. Library.kt
+          write_file(
+              "app/src/main/java/ru/krolek/music/Library.kt",
+              """
 package ru.krolek.music
 
 import android.Manifest
@@ -177,7 +196,6 @@ import android.provider.MediaStore
 import java.io.File
 import java.net.URL
 
-/** Офлайн-библиотека: скачанные треки и музыка из памяти телефона. */
 object Library {
 
     fun permissionName(): String =
@@ -267,10 +285,13 @@ object Library {
         Store.tracks(c, "downloads").forEach { Store.remove(c, "downloads", it.id) }
     }
 }
-""")
+""",
+          )
 
-          # 5. Jamendo.kt: audio_quality parameter (mp31 / mp32)
-          write_file("app/src/main/java/ru/krolek/music/Jamendo.kt", """
+          # 5. Jamendo.kt
+          write_file(
+              "app/src/main/java/ru/krolek/music/Jamendo.kt",
+              """
 package ru.krolek.music
 
 import android.os.Handler
@@ -280,7 +301,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-/** Каталог свободной музыки Jamendo (нужен бесплатный Client ID). */
 object Jamendo {
     const val PAGE = 30
 
@@ -340,25 +360,28 @@ object Jamendo {
         }.start()
     }
 }
-""")
+""",
+          )
 
-          # 6. HomeScreen.kt: default_home_mode + audio_quality
+          # 6. HomeScreen.kt
           home_path = os.path.join(pkg_dir, "HomeScreen.kt")
-          with open(home_path, "r", encoding="utf-8") as f:
-              home = f.read()
+          with open(home_path, "r", encoding="utf-8") as handle:
+              home = handle.read()
           home = home.replace(
               'private var mode = 1          // 1 — локально (офлайн), 0 — онлайн, 2 — избранное',
-              'private var mode = Store.settingInt(a, "default_home_mode", 1) // 1 — локально (офлайн), 0 — онлайн, 2 — избранное'
+              'private var mode = Store.settingInt(a, "default_home_mode", 1) // 1 — локально (офлайн), 0 — онлайн, 2 — избранное',
           )
           home = home.replace(
               'Jamendo.load(id, query, "popularity_week", offset) cb@{ list, err ->',
-              'val quality = Store.setting(a, "audio_quality", "mp32")\n        Jamendo.load(id, query, "popularity_week", offset, quality) cb@{ list, err ->'
+              'val quality = Store.setting(a, "audio_quality", "mp32")\n        Jamendo.load(id, query, "popularity_week", offset, quality) cb@{ list, err ->',
           )
-          with open(home_path, "w", encoding="utf-8") as f:
-              f.write(home)
+          with open(home_path, "w", encoding="utf-8") as handle:
+              handle.write(home)
 
-          # 7. PlayerService.kt: repeat_mode, playback_speed, sleep timer, noisy receiver, audio focus ducking
-          write_file("app/src/main/java/ru/krolek/music/PlayerService.kt", """
+          # 7. PlayerService.kt
+          write_file(
+              "app/src/main/java/ru/krolek/music/PlayerService.kt",
+              """
 package ru.krolek.music
 
 import android.app.Notification
@@ -384,7 +407,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 
-/** Играет музыку в фоне и показывает уведомление с кнопками. */
 class PlayerService : Service() {
 
     companion object {
@@ -725,80 +747,91 @@ class PlayerService : Service() {
         super.onDestroy()
     }
 }
-""")
+""",
+          )
 
-          # 8. MainActivity.kt: auto_open_player, wifi_only_dl, reloadLibrary()
+          # 8. MainActivity.kt
           main_path = os.path.join(pkg_dir, "MainActivity.kt")
-          with open(main_path, "r", encoding="utf-8") as f:
-              main = f.read()
-          old_play = """    fun play(list: List<Track>, i: Int) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
-        PlayerService.start(this, list, i)
-        refreshUi()
-    }"""
-          new_play = """    fun play(list: List<Track>, i: Int) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-        }
-        PlayerService.start(this, list, i)
-        refreshUi()
-        if (Store.settingBool(this, "auto_open_player", false) && !playerOpen) {
-            openPlayer()
-        }
-    }
+          with open(main_path, "r", encoding="utf-8") as handle:
+              main = handle.read()
 
-    fun reloadLibrary() {
-        home?.reload()
-    }"""
+          old_play = (
+              '    fun play(list: List<Track>, i: Int) {\n'
+              '        if (Build.VERSION.SDK_INT >= 33 &&\n'
+              '            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED\n'
+              '        ) {\n'
+              '            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)\n'
+              '        }\n'
+              '        PlayerService.start(this, list, i)\n'
+              '        refreshUi()\n'
+              '    }'
+          )
+          new_play = (
+              '    fun play(list: List<Track>, i: Int) {\n'
+              '        if (Build.VERSION.SDK_INT >= 33 &&\n'
+              '            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED\n'
+              '        ) {\n'
+              '            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)\n'
+              '        }\n'
+              '        PlayerService.start(this, list, i)\n'
+              '        refreshUi()\n'
+              '        if (Store.settingBool(this, "auto_open_player", false) && !playerOpen) {\n'
+              '            openPlayer()\n'
+              '        }\n'
+              '    }\n\n'
+              '    fun reloadLibrary() {\n'
+              '        home?.reload()\n'
+              '    }'
+          )
           if old_play in main:
               main = main.replace(old_play, new_play, 1)
 
-          old_dl = """    fun download(t: Track) {
-        if (Store.has(this, "downloads", t.id)) {
-            toast("Уже скачано")
-            return
-        }
-        if (t.dl.isBlank()) {
-            toast("Автор не разрешил скачивание этого трека")
-            return
-        }
-        toast("Скачиваю…")
-        Library.download(this, t) { ok ->
-            toast(if (ok) "Скачано. Трек доступен без интернета" else "Не получилось скачать")
-        }
-    }"""
-          new_dl = """    fun download(t: Track) {
-        if (Store.has(this, "downloads", t.id)) {
-            toast("Уже скачано")
-            return
-        }
-        if (t.dl.isBlank()) {
-            toast("Автор не разрешил скачивание этого трека")
-            return
-        }
-        if (Store.settingBool(this, "wifi_only_dl", false) && !Net.isWifi(this)) {
-            toast("Включено скачивание только по Wi-Fi")
-            return
-        }
-        toast("Скачиваю…")
-        Library.download(this, t) { ok ->
-            toast(if (ok) "Скачано. Трек доступен без интернета" else "Не получилось скачать")
-        }
-    }"""
+          old_dl = (
+              '    fun download(t: Track) {\n'
+              '        if (Store.has(this, "downloads", t.id)) {\n'
+              '            toast("Уже скачано")\n'
+              '            return\n'
+              '        }\n'
+              '        if (t.dl.isBlank()) {\n'
+              '            toast("Автор не разрешил скачивание этого трека")\n'
+              '            return\n'
+              '        }\n'
+              '        toast("Скачиваю…")\n'
+              '        Library.download(this, t) { ok ->\n'
+              '            toast(if (ok) "Скачано. Трек доступен без интернета" else "Не получилось скачать")\n'
+              '        }\n'
+              '    }'
+          )
+          new_dl = (
+              '    fun download(t: Track) {\n'
+              '        if (Store.has(this, "downloads", t.id)) {\n'
+              '            toast("Уже скачано")\n'
+              '            return\n'
+              '        }\n'
+              '        if (t.dl.isBlank()) {\n'
+              '            toast("Автор не разрешил скачивание этого трека")\n'
+              '            return\n'
+              '        }\n'
+              '        if (Store.settingBool(this, "wifi_only_dl", false) && !Net.isWifi(this)) {\n'
+              '            toast("Включено скачивание только по Wi-Fi")\n'
+              '            return\n'
+              '        }\n'
+              '        toast("Скачиваю…")\n'
+              '        Library.download(this, t) { ok ->\n'
+              '            toast(if (ok) "Скачано. Трек доступен без интернета" else "Не получилось скачать")\n'
+              '        }\n'
+              '    }'
+          )
           if old_dl in main:
               main = main.replace(old_dl, new_dl, 1)
 
-          with open(main_path, "w", encoding="utf-8") as f:
-              f.write(main)
+          with open(main_path, "w", encoding="utf-8") as handle:
+              handle.write(main)
 
-          # 9. SettingsScreen.kt: full settings screen
-          write_file("app/src/main/java/ru/krolek/music/SettingsScreen.kt", """
+          # 9. SettingsScreen.kt
+          write_file(
+              "app/src/main/java/ru/krolek/music/SettingsScreen.kt",
+              """
 package ru.krolek.music
 
 import android.app.AlertDialog
@@ -1225,19 +1258,22 @@ class SettingsScreen(private val a: MainActivity) {
         }
     }
 }
-""")
+""",
+          )
 
-          print("Successfully patched KrolekMusic sources in:", root)
+          print("Patched KrolekMusic sources at:", root)
+          EOF
 
       - name: Assemble Debug APK
         run: |
-          if [ -d "KrolekMusic" ]; then
-            cd KrolekMusic
+          if [ -d "KrolekMusic/app" ]; then
+            gradle -p KrolekMusic assembleDebug
+          else
+            gradle assembleDebug
           fi
-          gradle assembleDebug
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
         with:
           name: KrolekMusic-debug
           path: "**/app/build/outputs/apk/debug/app-debug.apk"
-
