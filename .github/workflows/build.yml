@@ -8,43 +8,60 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v5
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
-      - name: Accept Android licenses
+      - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
+          gradle-version: "8.7"
 
-      - name: Auto-fix Kotlin sources inside build.yml
+      - name: Locate Gradle root and auto-fix sources
         run: |
-          ROOT="."
-          if [ -d "KrolekMusic/app/src/main/java/ru/krolek/music" ]; then
-            ROOT="KrolekMusic"
-          fi
-          PKG="$ROOT/app/src/main/java/ru/krolek/music"
-          mkdir -p "$PKG"
+          python3 - <<'EOF'
+          import glob
+          import os
+          import zipfile
 
-          python3 -c '
-          import os, sys
-          pkg = sys.argv[1]
+          for zpath in glob.glob("**/*.zip", recursive=True):
+              with zipfile.ZipFile(zpath, "r") as zf:
+                  zf.extractall("_extracted_zip")
+
+          gradle_root = None
+          for pattern in ["**/settings.gradle.kts", "**/settings.gradle"]:
+              matches = sorted(glob.glob(pattern, recursive=True))
+              if matches:
+                  gradle_root = os.path.dirname(matches[0]) or "."
+                  break
+
+          if gradle_root is None:
+              raise RuntimeError("No settings.gradle or settings.gradle.kts found in repository")
+
+          with open("gradle_root.txt", "w", encoding="utf-8") as f:
+              f.write(gradle_root)
+
+          pkg = os.path.join(gradle_root, "app/src/main/java/ru/krolek/music")
+          os.makedirs(pkg, exist_ok=True)
 
           store_path = os.path.join(pkg, "Store.kt")
           if os.path.isfile(store_path):
               s = open(store_path, "r", encoding="utf-8").read()
-              old = "    fun setSetting(c: Context, k: String, v: String) = sp(c).edit().putString(\"s.$k\", v).apply()"
+              old = '    fun setSetting(c: Context, k: String, v: String) = sp(c).edit().putString("s.$k", v).apply()'
               new = (
-                  "    fun setSetting(c: Context, k: String, v: String) { sp(c).edit().putString(\"s.$k\", v).apply(); version++ }\n"
-                  "    fun settingBool(c: Context, k: String, def: Boolean = false): Boolean = sp(c).getBoolean(\"s.$k\", def)\n"
-                  "    fun setSettingBool(c: Context, k: String, v: Boolean) { sp(c).edit().putBoolean(\"s.$k\", v).apply(); version++ }\n"
-                  "    fun settingInt(c: Context, k: String, def: Int = 0): Int = sp(c).getInt(\"s.$k\", def)\n"
-                  "    fun setSettingInt(c: Context, k: String, v: Int) { sp(c).edit().putInt(\"s.$k\", v).apply(); version++ }"
+                  '    fun setSetting(c: Context, k: String, v: String) { sp(c).edit().putString("s.$k", v).apply(); version++ }\n'
+                  '    fun settingBool(c: Context, k: String, def: Boolean = false): Boolean = sp(c).getBoolean("s.$k", def)\n'
+                  '    fun setSettingBool(c: Context, k: String, v: Boolean) { sp(c).edit().putBoolean("s.$k", v).apply(); version++ }\n'
+                  '    fun settingInt(c: Context, k: String, def: Int = 0): Int = sp(c).getInt("s.$k", def)\n'
+                  '    fun setSettingInt(c: Context, k: String, v: Int) { sp(c).edit().putInt("s.$k", v).apply(); version++ }'
               )
               if old in s:
                   open(store_path, "w", encoding="utf-8").write(s.replace(old, new, 1))
@@ -54,11 +71,11 @@ jobs:
               h = open(home_path, "r", encoding="utf-8").read()
               h = h.replace(
                   "private var mode = 1          // 1 — локально (офлайн), 0 — онлайн, 2 — избранное",
-                  "private var mode = Store.settingInt(a, \"default_home_mode\", 1)"
+                  'private var mode = Store.settingInt(a, "default_home_mode", 1)',
               )
               h = h.replace(
-                  "Jamendo.load(id, query, \"popularity_week\", offset) cb@{ list, err ->",
-                  "val quality = Store.setting(a, \"audio_quality\", \"mp32\")\n        Jamendo.load(id, query, \"popularity_week\", offset, quality) cb@{ list, err ->"
+                  'Jamendo.load(id, query, "popularity_week", offset) cb@{ list, err ->',
+                  'val quality = Store.setting(a, "audio_quality", "mp32")\n        Jamendo.load(id, query, "popularity_week", offset, quality) cb@{ list, err ->',
               )
               open(home_path, "w", encoding="utf-8").write(h)
 
@@ -68,1078 +85,1082 @@ jobs:
               if "fun reloadLibrary()" not in m:
                   m = m.replace(
                       "        PlayerService.start(this, list, i)\n        refreshUi()",
-                      "        PlayerService.start(this, list, i)\n        refreshUi()\n        if (Store.settingBool(this, \"auto_open_player\", false) && !playerOpen) openPlayer()"
+                      '        PlayerService.start(this, list, i)\n        refreshUi()\n        if (Store.settingBool(this, "auto_open_player", false) && !playerOpen) openPlayer()',
                   )
                   m = m.replace(
                       "    fun refreshUi() {",
-                      "    fun reloadLibrary() { home?.reload() }\n\n    fun refreshUi() {"
+                      "    fun reloadLibrary() { home?.reload() }\n\n    fun refreshUi() {",
                   )
               m = m.replace(
-                  "        if (t.dl.isBlank()) {\n            toast(\"Автор не разрешил скачивание этого трека\")\n            return\n        }",
-                  "        if (t.dl.isBlank()) {\n            toast(\"Автор не разрешил скачивание этого трека\")\n            return\n        }\n        if (Store.settingBool(this, \"wifi_only_dl\", false) && !Net.isWifi(this)) {\n            toast(\"Включено скачивание только по Wi-Fi\")\n            return\n        }"
+                  '        if (t.dl.isBlank()) {\n            toast("Автор не разрешил скачивание этого трека")\n            return\n        }',
+                  '        if (t.dl.isBlank()) {\n            toast("Автор не разрешил скачивание этого трека")\n            return\n        }\n        if (Store.settingBool(this, "wifi_only_dl", false) && !Net.isWifi(this)) {\n            toast("Включено скачивание только по Wi-Fi")\n            return\n        }',
               )
               open(main_path, "w", encoding="utf-8").write(m)
-          ' "$PKG"
-
-          cat <<'EOF' > "$PKG/Net.kt"
-          package ru.krolek.music
-
-          import android.content.Context
-          import android.net.ConnectivityManager
-          import android.net.NetworkCapabilities
-
-          object Net {
-              fun isOnline(c: Context): Boolean {
-                  val cm = c.getSystemService(ConnectivityManager::class.java) ?: return false
-                  val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
-                  return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-              }
-
-              fun isWifi(c: Context): Boolean {
-                  val cm = c.getSystemService(ConnectivityManager::class.java) ?: return false
-                  val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
-                  return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                      caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-              }
-          }
-          EOF
-
-          cat <<'EOF' > "$PKG/ImageLoader.kt"
-          package ru.krolek.music
-
-          import android.graphics.Bitmap
-          import android.graphics.BitmapFactory
-          import android.os.Handler
-          import android.os.Looper
-          import android.util.LruCache
-          import android.widget.ImageView
-          import java.net.URL
-          import java.util.concurrent.Executors
-
-          object ImageLoader {
-              private val cache = object : LruCache<String, Bitmap>(
-                  ((Runtime.getRuntime().maxMemory() / 1024) / 8).toInt()
-              ) {
-                  override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
-              }
-              private val handler = Handler(Looper.getMainLooper())
-              private val pool = Executors.newFixedThreadPool(4)
-
-              fun clearCache() { cache.evictAll() }
-              fun cacheSizeKb(): Int = cache.size()
-
-              fun load(url: String, into: ImageView) {
-                  into.tag = url
-                  val ctx = into.context
-                  if (url.isBlank() || !Store.settingBool(ctx, "load_covers", true)) {
-                      into.setImageDrawable(null)
-                      return
-                  }
-                  val cached = cache.get(url)
-                  if (cached != null) {
-                      into.setImageBitmap(cached)
-                      return
-                  }
-                  into.setImageDrawable(null)
-                  pool.execute {
-                      try {
-                          val conn = URL(url).openConnection()
-                          conn.connectTimeout = 8000
-                          conn.readTimeout = 10000
-                          val bmp = conn.getInputStream().use { BitmapFactory.decodeStream(it) }
-                          if (bmp != null) {
-                              cache.put(url, bmp)
-                              handler.post { if (into.tag == url) into.setImageBitmap(bmp) }
-                          }
-                      } catch (_: Exception) {}
-                  }
-              }
-          }
-          EOF
-
-          cat <<'EOF' > "$PKG/Library.kt"
-          package ru.krolek.music
-
-          import android.Manifest
-          import android.content.ContentUris
-          import android.content.Context
-          import android.content.pm.PackageManager
-          import android.net.Uri
-          import android.os.Build
-          import android.os.Handler
-          import android.os.Looper
-          import android.provider.MediaStore
-          import java.io.File
-          import java.net.URL
-
-          object Library {
-
-              fun permissionName(): String =
-                  if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
-                  else Manifest.permission.READ_EXTERNAL_STORAGE
-
-              fun hasPermission(c: Context): Boolean =
-                  c.checkSelfPermission(permissionName()) == PackageManager.PERMISSION_GRANTED
-
-              fun scanDevice(c: Context): List<Track> {
-                  val list = ArrayList<Track>()
-                  val minSec = Store.settingInt(c, "min_duration_sec", 30).coerceAtLeast(0)
-                  val minMs = minSec * 1000L
-                  val proj = arrayOf(
-                      MediaStore.Audio.Media._ID,
-                      MediaStore.Audio.Media.TITLE,
-                      MediaStore.Audio.Media.ARTIST,
-                      MediaStore.Audio.Media.DURATION
-                  )
-                  val sel = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= $minMs"
-                  try {
-                      c.contentResolver.query(
-                          MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null,
-                          "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-                      )?.use { cur ->
-                          val iId = cur.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                          val iTitle = cur.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                          val iArtist = cur.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                          val iDur = cur.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                          while (cur.moveToNext()) {
-                              val id = cur.getLong(iId)
-                              val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-                              var artist = cur.getString(iArtist) ?: ""
-                              if (artist.isBlank() || artist == "<unknown>") artist = "Неизвестный артист"
-                              list.add(
-                                  Track(
-                                      "dev$id", cur.getString(iTitle) ?: "Без названия", artist,
-                                      "", uri.toString(), (cur.getLong(iDur) / 1000).toInt(), "local"
-                                  )
-                              )
-                          }
-                      }
-                  } catch (_: Exception) {
-                  }
-                  return list
-              }
-
-              fun all(c: Context): List<Track> {
-                  val d = Store.tracks(c, "downloads")
-                  val dev = if (hasPermission(c)) scanDevice(c) else emptyList()
-                  return d + dev.filter { x -> d.none { it.id == x.id } }
-              }
-
-              private fun dir(c: Context): File = File(c.filesDir, "music").also { it.mkdirs() }
-
-              fun downloadsSizeBytes(c: Context): Long =
-                  dir(c).listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
-
-              fun download(c: Context, t: Track, done: (Boolean) -> Unit) {
-                  Thread {
-                      var ok = false
-                      try {
-                          val f = File(dir(c), "${t.id}.mp3")
-                          val conn = URL(t.dl).openConnection()
-                          conn.connectTimeout = 10000
-                          conn.readTimeout = 30000
-                          conn.getInputStream().use { input -> f.outputStream().use { input.copyTo(it) } }
-                          if (f.length() > 10_000) {
-                              Store.add(c, "downloads", t.copy(audio = Uri.fromFile(f).toString(), kind = "local", dl = ""))
-                              ok = true
-                          } else {
-                              f.delete()
-                          }
-                      } catch (_: Exception) {
-                      }
-                      Handler(Looper.getMainLooper()).post { done(ok) }
-                  }.start()
-              }
-
-              fun deleteDownload(c: Context, id: String) {
-                  File(dir(c), "$id.mp3").delete()
-                  Store.remove(c, "downloads", id)
-              }
-
-              fun clearDownloads(c: Context) {
-                  dir(c).listFiles()?.forEach { it.delete() }
-                  Store.tracks(c, "downloads").forEach { Store.remove(c, "downloads", it.id) }
-              }
-          }
-          EOF
-
-          cat <<'EOF' > "$PKG/Jamendo.kt"
-          package ru.krolek.music
-
-          import android.os.Handler
-          import android.os.Looper
-          import org.json.JSONObject
-          import java.net.HttpURLConnection
-          import java.net.URL
-          import java.net.URLEncoder
-
-          object Jamendo {
-              const val PAGE = 30
-
-              fun load(
-                  clientId: String,
-                  query: String?,
-                  order: String,
-                  offset: Int,
-                  audioFormat: String = "mp32",
-                  onDone: (List<Track>?, String?) -> Unit
-              ) {
-                  Thread {
-                      var result: List<Track>? = null
-                      var error: String? = null
-                      try {
-                          val fmt = if (audioFormat == "mp31") "mp31" else "mp32"
-                          val sb = StringBuilder("https://api.jamendo.com/v3.0/tracks/?format=json&audioformat=")
-                              .append(fmt)
-                              .append("&imagesize=300")
-                          sb.append("&limit=").append(PAGE).append("&offset=").append(offset)
-                          sb.append("&client_id=").append(URLEncoder.encode(clientId, "UTF-8"))
-                          if (query.isNullOrBlank()) {
-                              sb.append("&order=").append(order)
-                          } else {
-                              sb.append("&search=").append(URLEncoder.encode(query, "UTF-8"))
-                          }
-                          val conn = URL(sb.toString()).openConnection() as HttpURLConnection
-                          conn.connectTimeout = 10000
-                          conn.readTimeout = 15000
-                          val text = conn.inputStream.bufferedReader().use { it.readText() }
-                          val json = JSONObject(text)
-                          val headers = json.optJSONObject("headers")
-                          if (headers != null && headers.optString("status") != "success") {
-                              error = headers.optString("error_message", "ошибка API")
-                          } else {
-                              val arr = json.getJSONArray("results")
-                              val list = ArrayList<Track>()
-                              for (i in 0 until arr.length()) {
-                                  val o = arr.getJSONObject(i)
-                                  val audio = o.optString("audio")
-                                  if (audio.isBlank()) continue
-                                  val img = o.optString("image").ifBlank { o.optString("album_image") }
-                                  val dl = if (o.optBoolean("audiodownload_allowed", false)) o.optString("audiodownload") else ""
-                                  list.add(
-                                      Track(
-                                          "jm" + o.optString("id"), o.optString("name"), o.optString("artist_name"),
-                                          img, audio, o.optInt("duration"), "web", dl
-                                      )
-                                  )
-                              }
-                              result = list
-                          }
-                      } catch (e: Exception) {
-                          error = e.message ?: "нет связи"
-                      }
-                      Handler(Looper.getMainLooper()).post { onDone(result, error) }
-                  }.start()
-              }
-          }
-          EOF
-
-          cat <<'EOF' > "$PKG/PlayerService.kt"
-          package ru.krolek.music
-
-          import android.app.Notification
-          import android.app.NotificationChannel
-          import android.app.NotificationManager
-          import android.app.PendingIntent
-          import android.app.Service
-          import android.content.BroadcastReceiver
-          import android.content.Context
-          import android.content.Intent
-          import android.content.IntentFilter
-          import android.content.pm.ServiceInfo
-          import android.graphics.drawable.Icon
-          import android.media.AudioAttributes
-          import android.media.AudioFocusRequest
-          import android.media.AudioManager
-          import android.media.MediaPlayer
-          import android.media.PlaybackParams
-          import android.net.Uri
-          import android.os.Build
-          import android.os.Handler
-          import android.os.IBinder
-          import android.os.Looper
-          import android.os.PowerManager
-
-          class PlayerService : Service() {
-
-              companion object {
-                  const val ACTION_PLAY = "ru.krolek.music.PLAY"
-                  const val ACTION_TOGGLE = "ru.krolek.music.TOGGLE"
-                  const val ACTION_NEXT = "ru.krolek.music.NEXT"
-                  const val ACTION_PREV = "ru.krolek.music.PREV"
-                  private const val CH = "player"
-                  private const val NOTIF_ID = 1
-
-                  var queue: List<Track> = emptyList()
-                  var index = -1
-                  var player: MediaPlayer? = null
-                  var prepared = false
-                  var loading = false
-                  var playing = false
-                  var sleepEndAtMs: Long = 0L
-
-                  fun current(): Track? = queue.getOrNull(index)
-
-                  fun position(): Int = try {
-                      if (prepared) player?.currentPosition ?: 0 else 0
-                  } catch (_: Exception) { 0 }
-
-                  fun duration(): Int = try {
-                      if (prepared) maxOf(player?.duration ?: 0, 0) else 0
-                  } catch (_: Exception) { 0 }
-
-                  fun seekTo(ms: Int) {
-                      try { if (prepared) player?.seekTo(ms) } catch (_: Exception) {}
-                  }
-
-                  fun applyPlaybackSpeed(speed: Float) {
-                      try {
-                          val p = player ?: return
-                          if (!prepared) return
-                          val clamped = speed.coerceIn(0.5f, 2.0f)
-                          val params = p.playbackParams ?: PlaybackParams()
-                          p.playbackParams = params.setSpeed(clamped)
-                      } catch (_: Exception) {}
-                  }
-
-                  fun setSleepTimerMinutes(minutes: Int) {
-                      sleepEndAtMs = if (minutes <= 0) 0L else System.currentTimeMillis() + minutes * 60_000L
-                  }
-
-                  fun sleepRemainingMs(): Long =
-                      if (sleepEndAtMs <= 0L) 0L else maxOf(0L, sleepEndAtMs - System.currentTimeMillis())
-
-                  fun start(ctx: Context, list: List<Track>, i: Int) {
-                      queue = list
-                      index = i
-                      ctx.startForegroundService(Intent(ctx, PlayerService::class.java).setAction(ACTION_PLAY))
-                  }
-
-                  fun send(ctx: Context, action: String) {
-                      if (current() == null) return
-                      ctx.startForegroundService(Intent(ctx, PlayerService::class.java).setAction(action))
-                  }
-              }
-
-              private lateinit var nm: NotificationManager
-              private var focusReq: AudioFocusRequest? = null
-              private val sleepHandler = Handler(Looper.getMainLooper())
-              private var noisyRegistered = false
-
-              private val noisyReceiver = object : BroadcastReceiver() {
-                  override fun onReceive(context: Context?, intent: Intent?) {
-                      if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                          if (Store.settingBool(this@PlayerService, "pause_on_noisy", true) && playing) {
-                              try { player?.pause() } catch (_: Exception) {}
-                              playing = false
-                              refresh()
-                          }
-                      }
-                  }
-              }
-
-              private val sleepTick = object : Runnable {
-                  override fun run() {
-                      if (sleepEndAtMs > 0L && System.currentTimeMillis() >= sleepEndAtMs) {
-                          sleepEndAtMs = 0L
-                          if (playing) {
-                              try { player?.pause() } catch (_: Exception) {}
-                              playing = false
-                              refresh()
-                          }
-                      }
-                      sleepHandler.postDelayed(this, 1000L)
-                  }
-              }
-
-              override fun onBind(intent: Intent?): IBinder? = null
-
-              override fun onCreate() {
-                  super.onCreate()
-                  nm = getSystemService(NotificationManager::class.java)
-                  nm.createNotificationChannel(
-                      NotificationChannel(CH, "KrolekMusic", NotificationManager.IMPORTANCE_LOW)
-                  )
-                  try {
-                      registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
-                      noisyRegistered = true
-                  } catch (_: Exception) {}
-                  sleepHandler.post(sleepTick)
-              }
-
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  startFg(buildNotification())
-                  when (intent?.action) {
-                      ACTION_PLAY -> startTrack()
-                      ACTION_TOGGLE -> toggle()
-                      ACTION_NEXT -> next(manual = true)
-                      ACTION_PREV -> prev()
-                  }
-                  refresh()
-                  return START_NOT_STICKY
-              }
-
-              private fun attrs(): AudioAttributes = AudioAttributes.Builder()
-                  .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                  .setUsage(AudioAttributes.USAGE_MEDIA)
-                  .build()
-
-              private fun requestFocus() {
-                  val am = getSystemService(AudioManager::class.java) ?: return
-                  val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                      .setAudioAttributes(attrs())
-                      .setOnAudioFocusChangeListener { change ->
-                          val duck = Store.settingBool(this, "duck_on_focus", true)
-                          when (change) {
-                              AudioManager.AUDIOFOCUS_LOSS,
-                              AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                                  if (playing) {
-                                      try { player?.pause() } catch (_: Exception) {}
-                                      playing = false
-                                      refresh()
-                                  }
-                              }
-                              AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                                  if (duck) {
-                                      try { player?.setVolume(0.25f, 0.25f) } catch (_: Exception) {}
-                                  } else if (playing) {
-                                      try { player?.pause() } catch (_: Exception) {}
-                                      playing = false
-                                      refresh()
-                                  }
-                              }
-                              AudioManager.AUDIOFOCUS_GAIN -> {
-                                  try { player?.setVolume(1.0f, 1.0f) } catch (_: Exception) {}
-                              }
-                          }
-                      }
-                      .build()
-                  focusReq = r
-                  am.requestAudioFocus(r)
-              }
-
-              private fun startTrack() {
-                  val t = current() ?: return
-                  try { player?.release() } catch (_: Exception) {}
-                  player = null
-                  prepared = false
-                  playing = false
-                  loading = true
-                  val p = MediaPlayer()
-                  try {
-                      p.setAudioAttributes(attrs())
-                      p.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
-                      p.setDataSource(this, Uri.parse(t.audio))
-                      p.setOnPreparedListener {
-                          prepared = true
-                          loading = false
-                          requestFocus()
-                          if (t.kind != "radio") {
-                              val savedSpeed = Store.setting(this, "playback_speed", "1.0").toFloatOrNull() ?: 1.0f
-                              if (savedSpeed != 1.0f) {
-                                  try {
-                                      val params = it.playbackParams ?: PlaybackParams()
-                                      it.playbackParams = params.setSpeed(savedSpeed.coerceIn(0.5f, 2.0f))
-                                  } catch (_: Exception) {}
-                              }
-                          }
-                          it.start()
-                          playing = true
-                          refresh()
-                      }
-                      p.setOnCompletionListener {
-                          onTrackCompleted()
-                          refresh()
-                      }
-                      p.setOnErrorListener { _, _, _ ->
-                          loading = false
-                          prepared = false
-                          playing = false
-                          refresh()
-                          true
-                      }
-                      player = p
-                      p.prepareAsync()
-                  } catch (_: Exception) {
-                      loading = false
-                      try { p.release() } catch (_: Exception) {}
-                      player = null
-                  }
-              }
-
-              private fun onTrackCompleted() {
-                  when (Store.setting(this, "repeat_mode", "all")) {
-                      "one" -> startTrack()
-                      "off" -> {
-                          if (index + 1 < queue.size) {
-                              index++
-                              startTrack()
-                          } else {
-                              playing = false
-                          }
-                      }
-                      else -> {
-                          if (index + 1 < queue.size) {
-                              index++
-                              startTrack()
-                          } else if (queue.isNotEmpty()) {
-                              index = 0
-                              startTrack()
-                          } else {
-                              playing = false
-                          }
-                      }
-                  }
-              }
-
-              private fun toggle() {
-                  val p = player ?: return
-                  if (!prepared) return
-                  try {
-                      if (playing) {
-                          p.pause()
-                          playing = false
-                      } else {
-                          requestFocus()
-                          p.start()
-                          playing = true
-                      }
-                  } catch (_: Exception) {
-                  }
-              }
-
-              private fun next(manual: Boolean = false) {
-                  val repeatMode = Store.setting(this, "repeat_mode", "all")
-                  if (index + 1 < queue.size) {
-                      index++
-                      startTrack()
-                  } else if (queue.isNotEmpty() && (manual || repeatMode == "all")) {
-                      index = 0
-                      startTrack()
-                  } else {
-                      playing = false
-                  }
-              }
-
-              private fun prev() {
-                  if (position() > 3000) {
-                      seekTo(0)
-                  } else if (index > 0) {
-                      index--
-                      startTrack()
-                  } else if (queue.isNotEmpty() && Store.setting(this, "repeat_mode", "all") == "all") {
-                      index = queue.size - 1
-                      startTrack()
-                  }
-              }
-
-              private fun startFg(n: Notification) {
-                  if (Build.VERSION.SDK_INT >= 29) {
-                      startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-                  } else {
-                      startForeground(NOTIF_ID, n)
-                  }
-              }
-
-              @Suppress("DEPRECATION")
-              private fun refresh() {
-                  val n = buildNotification()
-                  if (playing || loading) {
-                      startFg(n)
-                  } else {
-                      stopForeground(false)
-                      nm.notify(NOTIF_ID, n)
-                  }
-              }
-
-              private fun action(act: String, icon: Int, title: String): Notification.Action {
-                  val pi = PendingIntent.getForegroundService(
-                      this, act.hashCode(),
-                      Intent(this, PlayerService::class.java).setAction(act),
-                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                  )
-                  return Notification.Action.Builder(Icon.createWithResource(this, icon), title, pi).build()
-              }
-
-              private fun buildNotification(): Notification {
-                  val t = current()
-                  val open = PendingIntent.getActivity(
-                      this, 0,
-                      Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                      PendingIntent.FLAG_IMMUTABLE
-                  )
-                  return Notification.Builder(this, CH)
-                      .setSmallIcon(android.R.drawable.ic_media_play)
-                      .setContentTitle(t?.name ?: "KrolekMusic")
-                      .setContentText(t?.artist ?: "")
-                      .setContentIntent(open)
-                      .addAction(action(ACTION_PREV, android.R.drawable.ic_media_previous, "Prev"))
-                      .addAction(
-                          action(
-                              ACTION_TOGGLE,
-                              if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                              "Play/Pause"
-                          )
-                      )
-                      .addAction(action(ACTION_NEXT, android.R.drawable.ic_media_next, "Next"))
-                      .setStyle(Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2))
-                      .setOngoing(playing)
-                      .build()
-              }
-
-              override fun onDestroy() {
-                  sleepHandler.removeCallbacks(sleepTick)
-                  if (noisyRegistered) {
-                      try { unregisterReceiver(noisyReceiver) } catch (_: Exception) {}
-                  }
-                  try { player?.release() } catch (_: Exception) {}
-                  player = null
-                  prepared = false
-                  playing = false
-                  loading = false
-                  super.onDestroy()
-              }
-          }
-          EOF
-
-          cat <<'EOF' > "$PKG/SettingsScreen.kt"
-          package ru.krolek.music
-
-          import android.app.AlertDialog
-          import android.content.res.ColorStateList
-          import android.graphics.Color
-          import android.os.Handler
-          import android.os.Looper
-          import android.view.Gravity
-          import android.view.View
-          import android.widget.HorizontalScrollView
-          import android.widget.LinearLayout
-          import android.widget.ScrollView
-          import android.widget.Switch
-          import android.widget.TextView
-          import java.net.HttpURLConnection
-          import java.net.URL
-
-          class SettingsScreen(private val a: MainActivity) {
-
-              private val handler = Handler(Looper.getMainLooper())
-              private fun dp(v: Int) = Ui.dp(a, v)
-
-              private fun switchRow(
-                  title: String,
-                  subtitle: String,
-                  key: String,
-                  defaultValue: Boolean,
-                  onToggle: ((Boolean) -> Unit)? = null
-              ): View {
-                  val row = LinearLayout(a).apply {
-                      gravity = Gravity.CENTER_VERTICAL
-                      setPadding(0, dp(10), 0, dp(6))
-                  }
-                  val textCol = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
-                  textCol.addView(Ui.text(a, title, 15f, Color.WHITE, true))
-                  textCol.addView(Ui.text(a, subtitle, 12f, Ui.GRAY).apply { setPadding(0, dp(2), 0, 0) })
-                  row.addView(textCol, Ui.lp(0, Ui.WRAP, 1f).apply { rightMargin = dp(12) })
-
-                  val sw = Switch(a).apply {
-                      isChecked = Store.settingBool(a, key, defaultValue)
-                      thumbTintList = ColorStateList.valueOf(Ui.ORANGE)
-                      trackTintList = ColorStateList.valueOf(Color.parseColor("#3A3A3A"))
-                      setOnCheckedChangeListener { _, checked ->
-                          Store.setSettingBool(a, key, checked)
-                          onToggle?.invoke(checked)
-                      }
-                  }
-                  row.addView(sw)
-                  return row
-              }
-
-              private fun <T> chipGroup(
-                  options: List<Pair<String, T>>,
-                  selected: T,
-                  onSelect: (T) -> Unit
-              ): View {
-                  val scroll = HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false }
-                  val row = LinearLayout(a).apply { setPadding(0, dp(6), 0, dp(4)) }
-                  val views = ArrayList<TextView>()
-
-                  fun redraw(cur: T) {
-                      options.forEachIndexed { idx, (_, value) ->
-                          val active = value == cur
-                          val tv = views[idx]
-                          tv.setTextColor(if (active) Color.BLACK else Color.WHITE)
-                          tv.background = Ui.round(a, if (active) Ui.ORANGE else Color.parseColor("#242428"), 20)
-                      }
-                  }
-
-                  for ((label, value) in options) {
-                      val pill = Ui.pill(a, label, value == selected) {
-                          redraw(value)
-                          onSelect(value)
-                      }
-                      views.add(pill)
-                      row.addView(pill, Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) })
-                  }
-                  scroll.addView(row)
-                  return scroll
-              }
-
-              fun build(): View {
-                  val scroll = ScrollView(a).apply {
-                      setBackgroundColor(Ui.BG)
-                      isVerticalScrollBarEnabled = false
-                  }
-                  val col = LinearLayout(a).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setPadding(dp(16), dp(14), dp(16), dp(28))
-                  }
-                  scroll.addView(col)
-                  col.addView(Ui.text(a, "Настройки", 26f, Ui.ORANGE, true))
-                  col.addView(Ui.text(a, "Управление плеером, библиотекой и подключением", 13f, Ui.GRAY).apply {
-                      setPadding(0, dp(2), 0, dp(6))
-                  })
-
-                  val playback = Ui.card(a)
-                  playback.addView(Ui.text(a, "Воспроизведение", 17f, Ui.ORANGE, true))
-
-                  playback.addView(Ui.text(a, "Режим повтора очереди", 14f, Color.WHITE, true).apply {
-                      setPadding(0, dp(10), 0, 0)
-                  })
-                  playback.addView(
-                      chipGroup(
-                          listOf("По кругу" to "all", "Один трек" to "one", "Без повтора" to "off"),
-                          Store.setting(a, "repeat_mode", "all")
-                      ) { mode ->
-                          Store.setSetting(a, "repeat_mode", mode)
-                          TrackUi.toast(a, "Режим повтора обновлён")
-                      }
-                  )
-
-                  playback.addView(Ui.text(a, "Скорость воспроизведения", 14f, Color.WHITE, true).apply {
-                      setPadding(0, dp(10), 0, 0)
-                  })
-                  playback.addView(
-                      chipGroup(
-                          listOf("0.75x" to "0.75", "1.0x" to "1.0", "1.25x" to "1.25", "1.5x" to "1.5"),
-                          Store.setting(a, "playback_speed", "1.0")
-                      ) { spd ->
-                          Store.setSetting(a, "playback_speed", spd)
-                          PlayerService.applyPlaybackSpeed(spd.toFloatOrNull() ?: 1.0f)
-                          TrackUi.toast(a, "Скорость: ${spd}x")
-                      }
-                  )
-
-                  val sleepStatus = Ui.text(a, formatSleepStatus(), 13f, Ui.GRAY).apply {
-                      setPadding(0, dp(10), 0, 0)
-                  }
-                  playback.addView(Ui.text(a, "Таймер сна", 14f, Color.WHITE, true).apply {
-                      setPadding(0, dp(10), 0, 0)
-                  })
-                  playback.addView(sleepStatus)
-                  playback.addView(
-                      chipGroup(
-                          listOf("Выкл" to 0, "15 мин" to 15, "30 мин" to 30, "45 мин" to 45, "60 мин" to 60),
-                          0
-                      ) { mins ->
-                          PlayerService.setSleepTimerMinutes(mins)
-                          sleepStatus.text = formatSleepStatus()
-                          TrackUi.toast(a, if (mins == 0) "Таймер сна выключен" else "Музыка остановится через $mins мин.")
-                      }
-                  )
-
-                  playback.addView(
-                      switchRow(
-                          "Пауза при отключении наушников",
-                          "Автоматически ставить на паузу при отсоединении гарнитуры или Bluetooth",
-                          "pause_on_noisy",
-                          true
-                      )
-                  )
-                  playback.addView(
-                      switchRow(
-                          "Приглушать звук при уведомлениях",
-                          "Снижать громкость на время коротких системных сигналов вместо паузы",
-                          "duck_on_focus",
-                          true
-                      )
-                  )
-                  playback.addView(
-                      switchRow(
-                          "Открывать полный плеер при запуске",
-                          "Сразу разворачивать экран плеера при нажатии на трек",
-                          "auto_open_player",
-                          false
-                      )
-                  )
-                  col.addView(playback)
-
-                  val libCard = Ui.card(a)
-                  libCard.addView(Ui.text(a, "Библиотека и трафик", 17f, Ui.ORANGE, true))
-
-                  libCard.addView(Ui.text(a, "Вкладка по умолчанию на Главной", 14f, Color.WHITE, true).apply {
-                      setPadding(0, dp(10), 0, 0)
-                  })
-                  libCard.addView(
-                      chipGroup(
-                          listOf("Локально" to 1, "Онлайн" to 0, "Избранное" to 2),
-                          Store.settingInt(a, "default_home_mode", 1)
-                      ) { mode ->
-                          Store.setSettingInt(a, "default_home_mode", mode)
-                          TrackUi.toast(a, "Сохранено")
-                      }
-                  )
-
-                  libCard.addView(Ui.text(a, "Качество онлайн-потока Jamendo", 14f, Color.WHITE, true).apply {
-                      setPadding(0, dp(10), 0, 0)
-                  })
-                  libCard.addView(
-                      chipGroup(
-                          listOf("Высокое (MP3)" to "mp32", "Экономия трафика (96 кбит/с)" to "mp31"),
-                          Store.setting(a, "audio_quality", "mp32")
-                      ) { q ->
-                          Store.setSetting(a, "audio_quality", q)
-                          TrackUi.toast(a, "Качество обновлено")
-                      }
-                  )
-
-                  libCard.addView(Ui.text(a, "Фильтр коротких аудиофайлов", 14f, Color.WHITE, true).apply {
-                      setPadding(0, dp(10), 0, 0)
-                  })
-                  libCard.addView(
-                      chipGroup(
-                          listOf("Все" to 0, "От 15 сек" to 15, "От 30 сек" to 30, "От 60 сек" to 60),
-                          Store.settingInt(a, "min_duration_sec", 30)
-                      ) { sec ->
-                          Store.setSettingInt(a, "min_duration_sec", sec)
-                          a.reloadLibrary()
-                          TrackUi.toast(a, if (sec == 0) "Показываются все аудиофайлы" else "Скрыты треки короче $sec сек.")
-                      }
-                  )
-
-                  libCard.addView(
-                      switchRow(
-                          "Скачивать только по Wi-Fi",
-                          "Не расходовать мобильный интернет при загрузке треков",
-                          "wifi_only_dl",
-                          false
-                      )
-                  )
-                  libCard.addView(
-                      switchRow(
-                          "Загружать обложки из интернета",
-                          "Отключи для максимальной экономии трафика и быстрой прокрутки",
-                          "load_covers",
-                          true
-                      ) { enabled ->
-                          if (!enabled) ImageLoader.clearCache()
-                      }
-                  )
-
-                  val dlTracks = Store.tracks(a, "downloads")
-                  val dlMb = Library.downloadsSizeBytes(a) / (1024.0 * 1024.0)
-                  val cacheKb = ImageLoader.cacheSizeKb()
-                  libCard.addView(
-                      Ui.text(
-                          a,
-                          String.format("Офлайн-треки: %d шт. (%.1f МБ) • Кэш обложек: %d КБ", dlTracks.size, dlMb, cacheKb),
-                          13f,
-                          Ui.GRAY
-                      ).apply { setPadding(0, dp(10), 0, 0) }
-                  )
-
-                  val storageBtns = LinearLayout(a).apply { setPadding(0, dp(8), 0, 0) }
-                  storageBtns.addView(
-                      Ui.pill(a, "Очистить кэш обложек", false) {
-                          ImageLoader.clearCache()
-                          TrackUi.toast(a, "Кэш обложек очищен")
-                          a.showTab(3)
-                      },
-                      Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) }
-                  )
-                  storageBtns.addView(
-                      Ui.pill(a, "Удалить загрузки", false) {
-                          if (dlTracks.isEmpty()) {
-                              TrackUi.toast(a, "Загрузок нет")
-                              return@pill
-                          }
-                          AlertDialog.Builder(a)
-                              .setTitle("Удалить все скачанные треки?")
-                              .setMessage("Будет удалено треков: ${dlTracks.size}. Их можно будет скачать снова при наличии сети.")
-                              .setPositiveButton("Удалить") { _, _ ->
-                                  Library.clearDownloads(a)
-                                  a.reloadLibrary()
-                                  TrackUi.toast(a, "Загрузки удалены")
-                                  a.showTab(3)
-                              }
-                              .setNegativeButton("Отмена", null)
-                              .show()
-                      }
-                  )
-                  libCard.addView(HorizontalScrollView(a).apply {
-                      isHorizontalScrollBarEnabled = false
-                      addView(storageBtns)
-                  })
-                  col.addView(libCard)
-
-                  val music = Ui.card(a)
-                  music.addView(Ui.text(a, "Каталог Jamendo", 17f, Ui.ORANGE, true))
-                  music.addView(
-                      Ui.text(
-                          a,
-                          "Для поиска и стриминга музыки из каталога Jamendo укажи бесплатный Client ID (devportal.jamendo.com).",
-                          12f,
-                          Ui.GRAY
-                      ).apply { setPadding(0, dp(4), 0, 0) }
-                  )
-                  val idField = Ui.field(a, "Jamendo Client ID").apply { setText(Store.setting(a, "jamendo")) }
-                  music.addView(idField, Ui.lp(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(8) })
-                  music.addView(
-                      Ui.pill(a, "Сохранить ключ", true) {
-                          Store.setSetting(a, "jamendo", idField.text.toString().trim())
-                          TrackUi.toast(a, "Ключ сохранён")
-                      },
-                      Ui.lp(Ui.WRAP, Ui.WRAP).apply { topMargin = dp(8) }
-                  )
-                  col.addView(music)
-
-                  val ai = Ui.card(a)
-                  ai.addView(Ui.text(a, "ИИ-ассистент (Ollama)", 17f, Ui.ORANGE, true))
-                  ai.addView(
-                      Ui.text(
-                          a,
-                          "Локальный или домашний сервер Ollama для подбора треков и разбора текстовых файлов.",
-                          12f,
-                          Ui.GRAY
-                      ).apply { setPadding(0, dp(4), 0, 0) }
-                  )
-                  val urlField = Ui.field(a, "Адрес сервера").apply {
-                      setText(Store.setting(a, "ai_url", "http://192.168.0.10:11434"))
-                  }
-                  val modelField = Ui.field(a, "Модель").apply {
-                      setText(Store.setting(a, "ai_model", "llama3.2"))
-                  }
-                  val aiStatus = Ui.text(a, "", 12f, Ui.GRAY).apply { setPadding(0, dp(6), 0, 0) }
-                  ai.addView(urlField, Ui.lp(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(8) })
-                  ai.addView(modelField, Ui.lp(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(8) })
-                  ai.addView(aiStatus)
-
-                  val aiBtns = LinearLayout(a).apply { setPadding(0, dp(8), 0, 0) }
-                  aiBtns.addView(
-                      Ui.pill(a, "Сохранить", true) {
-                          Store.setSetting(a, "ai_url", urlField.text.toString().trim())
-                          Store.setSetting(a, "ai_model", modelField.text.toString().trim())
-                          TrackUi.toast(a, "Настройки ИИ сохранены")
-                      },
-                      Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) }
-                  )
-                  aiBtns.addView(
-                      Ui.pill(a, "Проверить связь", false) {
-                          val base = urlField.text.toString().trim().trimEnd('/')
-                          aiStatus.setTextColor(Ui.GRAY)
-                          aiStatus.text = "Проверяю подключение к $base…"
-                          Thread {
-                              val result = checkOllama(base)
-                              handler.post {
-                                  aiStatus.setTextColor(if (result.first) Color.parseColor("#4CAF50") else Color.parseColor("#FF5252"))
-                                  aiStatus.text = result.second
-                              }
-                          }.start()
-                      },
-                      Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) }
-                  )
-                  aiBtns.addView(
-                      Ui.pill(a, "Открыть чат", false) {
-                          Store.setSetting(a, "ai_url", urlField.text.toString().trim())
-                          Store.setSetting(a, "ai_model", modelField.text.toString().trim())
-                          a.openAi()
-                      }
-                  )
-                  ai.addView(HorizontalScrollView(a).apply {
-                      isHorizontalScrollBarEnabled = false
-                      addView(aiBtns)
-                  })
-                  col.addView(ai)
-
-                  val acc = Ui.card(a)
-                  acc.addView(Ui.text(a, "Аккаунт", 17f, Ui.ORANGE, true))
-                  val displayName = Store.profileStr(a, "name").ifBlank { Store.user(a) }
-                  acc.addView(Ui.text(a, "$displayName (@${Store.user(a)})", 15f, Color.WHITE, true).apply {
-                      setPadding(0, dp(6), 0, 0)
-                  })
-                  acc.addView(
-                      Ui.text(
-                          a,
-                          "Лайков: ${Store.tracks(a, "likes").size} • Плейлистов: ${Store.playlists(a).size} • Комментариев: ${Store.comments(a).count { it.user == Store.user(a) }}",
-                          12f,
-                          Ui.GRAY
-                      ).apply { setPadding(0, dp(2), 0, 0) }
-                  )
-                  val accBtns = LinearLayout(a).apply { setPadding(0, dp(10), 0, 0) }
-                  accBtns.addView(
-                      Ui.pill(a, "Профиль", false) { a.showTab(2) },
-                      Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) }
-                  )
-                  accBtns.addView(
-                      Ui.pill(a, "Выйти из аккаунта", false) {
-                          AlertDialog.Builder(a)
-                              .setTitle("Выйти из аккаунта?")
-                              .setMessage("Лайки, плейлисты и комментарии сохранятся на этом устройстве.")
-                              .setPositiveButton("Выйти") { _, _ -> a.logout() }
-                              .setNegativeButton("Отмена", null)
-                              .show()
-                      }
-                  )
-                  acc.addView(accBtns)
-                  col.addView(acc)
-
-                  val about = Ui.card(a)
-                  about.addView(Ui.text(a, "О приложении", 17f, Ui.ORANGE, true))
-                  about.addView(
-                      Ui.text(
-                          a,
-                          "KrolekMusic 2.2\nЛокальный плеер, интернет-радио, офлайн-загрузки из Jamendo и локальный ИИ-ассистент. Все пользовательские данные хранятся локально на устройстве.",
-                          12f,
-                          Ui.GRAY
-                      ).apply { setPadding(0, dp(4), 0, 0) }
-                  )
-                  col.addView(about)
-                  return scroll
-              }
-
-              private fun formatSleepStatus(): String {
-                  val rem = PlayerService.sleepRemainingMs()
-                  if (rem <= 0L) return "Таймер сна не активен"
-                  val mins = (rem / 60_000L) + 1
-                  return "Активен: остановка примерно через $mins мин."
-              }
-
-              private fun checkOllama(baseUrl: String): Pair<Boolean, String> {
-                  return try {
-                      val conn = URL("$baseUrl/api/tags").openConnection() as HttpURLConnection
-                      conn.connectTimeout = 4000
-                      conn.readTimeout = 4000
-                      val code = conn.responseCode
-                      if (code in 200..299) {
-                          true to "Сервер доступен (HTTP $code)"
-                      } else {
-                          false to "Сервер ответил с кодом HTTP $code"
-                      }
-                  } catch (e: Exception) {
-                      false to "Нет связи: ${e.message ?: "сервер недоступен"}"
-                  }
-              }
-          }
+
+          def write_kt(name: str, body: str) -> None:
+              with open(os.path.join(pkg, name), "w", encoding="utf-8") as f:
+                  f.write(body.lstrip("\n"))
+
+          write_kt("Net.kt", """
+package ru.krolek.music
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+
+object Net {
+    fun isOnline(c: Context): Boolean {
+        val cm = c.getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun isWifi(c: Context): Boolean {
+        val cm = c.getSystemService(ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return false) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+}
+""")
+
+          write_kt("ImageLoader.kt", """
+package ru.krolek.music
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import android.widget.ImageView
+import java.net.URL
+import java.util.concurrent.Executors
+
+object ImageLoader {
+    private val cache = object : LruCache<String, Bitmap>(
+        ((Runtime.getRuntime().maxMemory() / 1024) / 8).toInt()
+    ) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
+    }
+    private val handler = Handler(Looper.getMainLooper())
+    private val pool = Executors.newFixedThreadPool(4)
+
+    fun clearCache() { cache.evictAll() }
+    fun cacheSizeKb(): Int = cache.size()
+
+    fun load(url: String, into: ImageView) {
+        into.tag = url
+        val ctx = into.context
+        if (url.isBlank() || !Store.settingBool(ctx, "load_covers", true)) {
+            into.setImageDrawable(null)
+            return
+        }
+        val cached = cache.get(url)
+        if (cached != null) {
+            into.setImageBitmap(cached)
+            return
+        }
+        into.setImageDrawable(null)
+        pool.execute {
+            try {
+                val conn = URL(url).openConnection()
+                conn.connectTimeout = 8000
+                conn.readTimeout = 10000
+                val bmp = conn.getInputStream().use { BitmapFactory.decodeStream(it) }
+                if (bmp != null) {
+                    cache.put(url, bmp)
+                    handler.post { if (into.tag == url) into.setImageBitmap(bmp) }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+}
+""")
+
+          write_kt("Library.kt", """
+package ru.krolek.music
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import java.io.File
+import java.net.URL
+
+object Library {
+
+    fun permissionName(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    fun hasPermission(c: Context): Boolean =
+        c.checkSelfPermission(permissionName()) == PackageManager.PERMISSION_GRANTED
+
+    fun scanDevice(c: Context): List<Track> {
+        val list = ArrayList<Track>()
+        val minSec = Store.settingInt(c, "min_duration_sec", 30).coerceAtLeast(0)
+        val minMs = minSec * 1000L
+        val proj = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.DURATION
+        )
+        val sel = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= $minMs"
+        try {
+            c.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            )?.use { cur ->
+                val iId = cur.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val iTitle = cur.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val iArtist = cur.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val iDur = cur.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                while (cur.moveToNext()) {
+                    val id = cur.getLong(iId)
+                    val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                    var artist = cur.getString(iArtist) ?: ""
+                    if (artist.isBlank() || artist == "<unknown>") artist = "Неизвестный артист"
+                    list.add(
+                        Track(
+                            "dev$id", cur.getString(iTitle) ?: "Без названия", artist,
+                            "", uri.toString(), (cur.getLong(iDur) / 1000).toInt(), "local"
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    fun all(c: Context): List<Track> {
+        val d = Store.tracks(c, "downloads")
+        val dev = if (hasPermission(c)) scanDevice(c) else emptyList()
+        return d + dev.filter { x -> d.none { it.id == x.id } }
+    }
+
+    private fun dir(c: Context): File = File(c.filesDir, "music").also { it.mkdirs() }
+
+    fun downloadsSizeBytes(c: Context): Long =
+        dir(c).listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+
+    fun download(c: Context, t: Track, done: (Boolean) -> Unit) {
+        Thread {
+            var ok = false
+            try {
+                val f = File(dir(c), "${t.id}.mp3")
+                val conn = URL(t.dl).openConnection()
+                conn.connectTimeout = 10000
+                conn.readTimeout = 30000
+                conn.getInputStream().use { input -> f.outputStream().use { input.copyTo(it) } }
+                if (f.length() > 10_000) {
+                    Store.add(c, "downloads", t.copy(audio = Uri.fromFile(f).toString(), kind = "local", dl = ""))
+                    ok = true
+                } else {
+                    f.delete()
+                }
+            } catch (_: Exception) {
+            }
+            Handler(Looper.getMainLooper()).post { done(ok) }
+        }.start()
+    }
+
+    fun deleteDownload(c: Context, id: String) {
+        File(dir(c), "$id.mp3").delete()
+        Store.remove(c, "downloads", id)
+    }
+
+    fun clearDownloads(c: Context) {
+        dir(c).listFiles()?.forEach { it.delete() }
+        Store.tracks(c, "downloads").forEach { Store.remove(c, "downloads", it.id) }
+    }
+}
+""")
+
+          write_kt("Jamendo.kt", """
+package ru.krolek.music
+
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+object Jamendo {
+    const val PAGE = 30
+
+    fun load(
+        clientId: String,
+        query: String?,
+        order: String,
+        offset: Int,
+        audioFormat: String = "mp32",
+        onDone: (List<Track>?, String?) -> Unit
+    ) {
+        Thread {
+            var result: List<Track>? = null
+            var error: String? = null
+            try {
+                val fmt = if (audioFormat == "mp31") "mp31" else "mp32"
+                val sb = StringBuilder("https://api.jamendo.com/v3.0/tracks/?format=json&audioformat=")
+                    .append(fmt)
+                    .append("&imagesize=300")
+                sb.append("&limit=").append(PAGE).append("&offset=").append(offset)
+                sb.append("&client_id=").append(URLEncoder.encode(clientId, "UTF-8"))
+                if (query.isNullOrBlank()) {
+                    sb.append("&order=").append(order)
+                } else {
+                    sb.append("&search=").append(URLEncoder.encode(query, "UTF-8"))
+                }
+                val conn = URL(sb.toString()).openConnection() as HttpURLConnection
+                conn.connectTimeout = 10000
+                conn.readTimeout = 15000
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(text)
+                val headers = json.optJSONObject("headers")
+                if (headers != null && headers.optString("status") != "success") {
+                    error = headers.optString("error_message", "ошибка API")
+                } else {
+                    val arr = json.getJSONArray("results")
+                    val list = ArrayList<Track>()
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val audio = o.optString("audio")
+                        if (audio.isBlank()) continue
+                        val img = o.optString("image").ifBlank { o.optString("album_image") }
+                        val dl = if (o.optBoolean("audiodownload_allowed", false)) o.optString("audiodownload") else ""
+                        list.add(
+                            Track(
+                                "jm" + o.optString("id"), o.optString("name"), o.optString("artist_name"),
+                                img, audio, o.optInt("duration"), "web", dl
+                            )
+                        )
+                    }
+                    result = list
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "нет связи"
+            }
+            Handler(Looper.getMainLooper()).post { onDone(result, error) }
+        }.start()
+    }
+}
+""")
+
+          write_kt("PlayerService.kt", """
+package ru.krolek.music
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+
+class PlayerService : Service() {
+
+    companion object {
+        const val ACTION_PLAY = "ru.krolek.music.PLAY"
+        const val ACTION_TOGGLE = "ru.krolek.music.TOGGLE"
+        const val ACTION_NEXT = "ru.krolek.music.NEXT"
+        const val ACTION_PREV = "ru.krolek.music.PREV"
+        private const val CH = "player"
+        private const val NOTIF_ID = 1
+
+        var queue: List<Track> = emptyList()
+        var index = -1
+        var player: MediaPlayer? = null
+        var prepared = false
+        var loading = false
+        var playing = false
+        var sleepEndAtMs: Long = 0L
+
+        fun current(): Track? = queue.getOrNull(index)
+
+        fun position(): Int = try {
+            if (prepared) player?.currentPosition ?: 0 else 0
+        } catch (_: Exception) { 0 }
+
+        fun duration(): Int = try {
+            if (prepared) maxOf(player?.duration ?: 0, 0) else 0
+        } catch (_: Exception) { 0 }
+
+        fun seekTo(ms: Int) {
+            try { if (prepared) player?.seekTo(ms) } catch (_: Exception) {}
+        }
+
+        fun applyPlaybackSpeed(speed: Float) {
+            try {
+                val p = player ?: return
+                if (!prepared) return
+                val clamped = speed.coerceIn(0.5f, 2.0f)
+                val params = p.playbackParams ?: PlaybackParams()
+                p.playbackParams = params.setSpeed(clamped)
+            } catch (_: Exception) {}
+        }
+
+        fun setSleepTimerMinutes(minutes: Int) {
+            sleepEndAtMs = if (minutes <= 0) 0L else System.currentTimeMillis() + minutes * 60_000L
+        }
+
+        fun sleepRemainingMs(): Long =
+            if (sleepEndAtMs <= 0L) 0L else maxOf(0L, sleepEndAtMs - System.currentTimeMillis())
+
+        fun start(ctx: Context, list: List<Track>, i: Int) {
+            queue = list
+            index = i
+            ctx.startForegroundService(Intent(ctx, PlayerService::class.java).setAction(ACTION_PLAY))
+        }
+
+        fun send(ctx: Context, action: String) {
+            if (current() == null) return
+            ctx.startForegroundService(Intent(ctx, PlayerService::class.java).setAction(action))
+        }
+    }
+
+    private lateinit var nm: NotificationManager
+    private var focusReq: AudioFocusRequest? = null
+    private val sleepHandler = Handler(Looper.getMainLooper())
+    private var noisyRegistered = false
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                if (Store.settingBool(this@PlayerService, "pause_on_noisy", true) && playing) {
+                    try { player?.pause() } catch (_: Exception) {}
+                    playing = false
+                    refresh()
+                }
+            }
+        }
+    }
+
+    private val sleepTick = object : Runnable {
+        override fun run() {
+            if (sleepEndAtMs > 0L && System.currentTimeMillis() >= sleepEndAtMs) {
+                sleepEndAtMs = 0L
+                if (playing) {
+                    try { player?.pause() } catch (_: Exception) {}
+                    playing = false
+                    refresh()
+                }
+            }
+            sleepHandler.postDelayed(this, 1000L)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CH, "KrolekMusic", NotificationManager.IMPORTANCE_LOW)
+        )
+        try {
+            registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+            noisyRegistered = true
+        } catch (_: Exception) {}
+        sleepHandler.post(sleepTick)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startFg(buildNotification())
+        when (intent?.action) {
+            ACTION_PLAY -> startTrack()
+            ACTION_TOGGLE -> toggle()
+            ACTION_NEXT -> next(manual = true)
+            ACTION_PREV -> prev()
+        }
+        refresh()
+        return START_NOT_STICKY
+    }
+
+    private fun attrs(): AudioAttributes = AudioAttributes.Builder()
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .build()
+
+    private fun requestFocus() {
+        val am = getSystemService(AudioManager::class.java) ?: return
+        val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs())
+            .setOnAudioFocusChangeListener { change ->
+                val duck = Store.settingBool(this, "duck_on_focus", true)
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        if (playing) {
+                            try { player?.pause() } catch (_: Exception) {}
+                            playing = false
+                            refresh()
+                        }
+                    }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                        if (duck) {
+                            try { player?.setVolume(0.25f, 0.25f) } catch (_: Exception) {}
+                        } else if (playing) {
+                            try { player?.pause() } catch (_: Exception) {}
+                            playing = false
+                            refresh()
+                        }
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        try { player?.setVolume(1.0f, 1.0f) } catch (_: Exception) {}
+                    }
+                }
+            }
+            .build()
+        focusReq = r
+        am.requestAudioFocus(r)
+    }
+
+    private fun startTrack() {
+        val t = current() ?: return
+        try { player?.release() } catch (_: Exception) {}
+        player = null
+        prepared = false
+        playing = false
+        loading = true
+        val p = MediaPlayer()
+        try {
+            p.setAudioAttributes(attrs())
+            p.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
+            p.setDataSource(this, Uri.parse(t.audio))
+            p.setOnPreparedListener {
+                prepared = true
+                loading = false
+                requestFocus()
+                if (t.kind != "radio") {
+                    val savedSpeed = Store.setting(this, "playback_speed", "1.0").toFloatOrNull() ?: 1.0f
+                    if (savedSpeed != 1.0f) {
+                        try {
+                            val params = it.playbackParams ?: PlaybackParams()
+                            it.playbackParams = params.setSpeed(savedSpeed.coerceIn(0.5f, 2.0f))
+                        } catch (_: Exception) {}
+                    }
+                }
+                it.start()
+                playing = true
+                refresh()
+            }
+            p.setOnCompletionListener {
+                onTrackCompleted()
+                refresh()
+            }
+            p.setOnErrorListener { _, _, _ ->
+                loading = false
+                prepared = false
+                playing = false
+                refresh()
+                true
+            }
+            player = p
+            p.prepareAsync()
+        } catch (_: Exception) {
+            loading = false
+            try { p.release() } catch (_: Exception) {}
+            player = null
+        }
+    }
+
+    private fun onTrackCompleted() {
+        when (Store.setting(this, "repeat_mode", "all")) {
+            "one" -> startTrack()
+            "off" -> {
+                if (index + 1 < queue.size) {
+                    index++
+                    startTrack()
+                } else {
+                    playing = false
+                }
+            }
+            else -> {
+                if (index + 1 < queue.size) {
+                    index++
+                    startTrack()
+                } else if (queue.isNotEmpty()) {
+                    index = 0
+                    startTrack()
+                } else {
+                    playing = false
+                }
+            }
+        }
+    }
+
+    private fun toggle() {
+        val p = player ?: return
+        if (!prepared) return
+        try {
+            if (playing) {
+                p.pause()
+                playing = false
+            } else {
+                requestFocus()
+                p.start()
+                playing = true
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun next(manual: Boolean = false) {
+        val repeatMode = Store.setting(this, "repeat_mode", "all")
+        if (index + 1 < queue.size) {
+            index++
+            startTrack()
+        } else if (queue.isNotEmpty() && (manual || repeatMode == "all")) {
+            index = 0
+            startTrack()
+        } else {
+            playing = false
+        }
+    }
+
+    private fun prev() {
+        if (position() > 3000) {
+            seekTo(0)
+        } else if (index > 0) {
+            index--
+            startTrack()
+        } else if (queue.isNotEmpty() && Store.setting(this, "repeat_mode", "all") == "all") {
+            index = queue.size - 1
+            startTrack()
+        }
+    }
+
+    private fun startFg(n: Notification) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun refresh() {
+        val n = buildNotification()
+        if (playing || loading) {
+            startFg(n)
+        } else {
+            stopForeground(false)
+            nm.notify(NOTIF_ID, n)
+        }
+    }
+
+    private fun action(act: String, icon: Int, title: String): Notification.Action {
+        val pi = PendingIntent.getForegroundService(
+            this, act.hashCode(),
+            Intent(this, PlayerService::class.java).setAction(act),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return Notification.Action.Builder(Icon.createWithResource(this, icon), title, pi).build()
+    }
+
+    private fun buildNotification(): Notification {
+        val t = current()
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CH)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(t?.name ?: "KrolekMusic")
+            .setContentText(t?.artist ?: "")
+            .setContentIntent(open)
+            .addAction(action(ACTION_PREV, android.R.drawable.ic_media_previous, "Prev"))
+            .addAction(
+                action(
+                    ACTION_TOGGLE,
+                    if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    "Play/Pause"
+                )
+            )
+            .addAction(action(ACTION_NEXT, android.R.drawable.ic_media_next, "Next"))
+            .setStyle(Notification.MediaStyle().setShowActionsInCompactView(0, 1, 2))
+            .setOngoing(playing)
+            .build()
+    }
+
+    override fun onDestroy() {
+        sleepHandler.removeCallbacks(sleepTick)
+        if (noisyRegistered) {
+            try { unregisterReceiver(noisyReceiver) } catch (_: Exception) {}
+        }
+        try { player?.release() } catch (_: Exception) {}
+        player = null
+        prepared = false
+        playing = false
+        loading = false
+        super.onDestroy()
+    }
+}
+""")
+
+          write_kt("SettingsScreen.kt", """
+package ru.krolek.music
+
+import android.app.AlertDialog
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import java.net.HttpURLConnection
+import java.net.URL
+
+class SettingsScreen(private val a: MainActivity) {
+
+    private val handler = Handler(Looper.getMainLooper())
+    private fun dp(v: Int) = Ui.dp(a, v)
+
+    private fun switchRow(
+        title: String,
+        subtitle: String,
+        key: String,
+        defaultValue: Boolean,
+        onToggle: ((Boolean) -> Unit)? = null
+    ): View {
+        val row = LinearLayout(a).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        val textCol = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        textCol.addView(Ui.text(a, title, 15f, Color.WHITE, true))
+        textCol.addView(Ui.text(a, subtitle, 12f, Ui.GRAY).apply { setPadding(0, dp(2), 0, 0) })
+        row.addView(textCol, Ui.lp(0, Ui.WRAP, 1f).apply { rightMargin = dp(12) })
+
+        val sw = Switch(a).apply {
+            isChecked = Store.settingBool(a, key, defaultValue)
+            thumbTintList = ColorStateList.valueOf(Ui.ORANGE)
+            trackTintList = ColorStateList.valueOf(Color.parseColor("#3A3A3A"))
+            setOnCheckedChangeListener { _, checked ->
+                Store.setSettingBool(a, key, checked)
+                onToggle?.invoke(checked)
+            }
+        }
+        row.addView(sw)
+        return row
+    }
+
+    private fun <T> chipGroup(
+        options: List<Pair<String, T>>,
+        selected: T,
+        onSelect: (T) -> Unit
+    ): View {
+        val scroll = HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(a).apply { setPadding(0, dp(6), 0, dp(4)) }
+        val views = ArrayList<TextView>()
+
+        fun redraw(cur: T) {
+            options.forEachIndexed { idx, (_, value) ->
+                val active = value == cur
+                val tv = views[idx]
+                tv.setTextColor(if (active) Color.BLACK else Color.WHITE)
+                tv.background = Ui.round(a, if (active) Ui.ORANGE else Color.parseColor("#242428"), 20)
+            }
+        }
+
+        for ((label, value) in options) {
+            val pill = Ui.pill(a, label, value == selected) {
+                redraw(value)
+                onSelect(value)
+            }
+            views.add(pill)
+            row.addView(pill, Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) })
+        }
+        scroll.addView(row)
+        return scroll
+    }
+
+    fun build(): View {
+        val scroll = ScrollView(a).apply {
+            setBackgroundColor(Ui.BG)
+            isVerticalScrollBarEnabled = false
+        }
+        val col = LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(28))
+        }
+        scroll.addView(col)
+        col.addView(Ui.text(a, "Настройки", 26f, Ui.ORANGE, true))
+        col.addView(Ui.text(a, "Управление плеером, библиотекой и подключением", 13f, Ui.GRAY).apply {
+            setPadding(0, dp(2), 0, dp(6))
+        })
+
+        val playback = Ui.card(a)
+        playback.addView(Ui.text(a, "Воспроизведение", 17f, Ui.ORANGE, true))
+
+        playback.addView(Ui.text(a, "Режим повтора очереди", 14f, Color.WHITE, true).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+        playback.addView(
+            chipGroup(
+                listOf("По кругу" to "all", "Один трек" to "one", "Без повтора" to "off"),
+                Store.setting(a, "repeat_mode", "all")
+            ) { mode ->
+                Store.setSetting(a, "repeat_mode", mode)
+                TrackUi.toast(a, "Режим повтора обновлён")
+            }
+        )
+
+        playback.addView(Ui.text(a, "Скорость воспроизведения", 14f, Color.WHITE, true).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+        playback.addView(
+            chipGroup(
+                listOf("0.75x" to "0.75", "1.0x" to "1.0", "1.25x" to "1.25", "1.5x" to "1.5"),
+                Store.setting(a, "playback_speed", "1.0")
+            ) { spd ->
+                Store.setSetting(a, "playback_speed", spd)
+                PlayerService.applyPlaybackSpeed(spd.toFloatOrNull() ?: 1.0f)
+                TrackUi.toast(a, "Скорость: ${spd}x")
+            }
+        )
+
+        val sleepStatus = Ui.text(a, formatSleepStatus(), 13f, Ui.GRAY).apply {
+            setPadding(0, dp(10), 0, 0)
+        }
+        playback.addView(Ui.text(a, "Таймер сна", 14f, Color.WHITE, true).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+        playback.addView(sleepStatus)
+        playback.addView(
+            chipGroup(
+                listOf("Выкл" to 0, "15 мин" to 15, "30 мин" to 30, "45 мин" to 45, "60 мин" to 60),
+                0
+            ) { mins ->
+                PlayerService.setSleepTimerMinutes(mins)
+                sleepStatus.text = formatSleepStatus()
+                TrackUi.toast(a, if (mins == 0) "Таймер сна выключен" else "Музыка остановится через $mins мин.")
+            }
+        )
+
+        playback.addView(
+            switchRow(
+                "Пауза при отключении наушников",
+                "Автоматически ставить на паузу при отсоединении гарнитуры или Bluetooth",
+                "pause_on_noisy",
+                true
+            )
+        )
+        playback.addView(
+            switchRow(
+                "Приглушать звук при уведомлениях",
+                "Снижать громкость на время коротких системных сигналов вместо паузы",
+                "duck_on_focus",
+                true
+            )
+        )
+        playback.addView(
+            switchRow(
+                "Открывать полный плеер при запуске",
+                "Сразу разворачивать экран плеера при нажатии на трек",
+                "auto_open_player",
+                false
+            )
+        )
+        col.addView(playback)
+
+        val libCard = Ui.card(a)
+        libCard.addView(Ui.text(a, "Библиотека и трафик", 17f, Ui.ORANGE, true))
+
+        libCard.addView(Ui.text(a, "Вкладка по умолчанию на Главной", 14f, Color.WHITE, true).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+        libCard.addView(
+            chipGroup(
+                listOf("Локально" to 1, "Онлайн" to 0, "Избранное" to 2),
+                Store.settingInt(a, "default_home_mode", 1)
+            ) { mode ->
+                Store.setSettingInt(a, "default_home_mode", mode)
+                TrackUi.toast(a, "Сохранено")
+            }
+        )
+
+        libCard.addView(Ui.text(a, "Качество онлайн-потока Jamendo", 14f, Color.WHITE, true).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+        libCard.addView(
+            chipGroup(
+                listOf("Высокое (MP3)" to "mp32", "Экономия трафика (96 кбит/с)" to "mp31"),
+                Store.setting(a, "audio_quality", "mp32")
+            ) { q ->
+                Store.setSetting(a, "audio_quality", q)
+                TrackUi.toast(a, "Качество обновлено")
+            }
+        )
+
+        libCard.addView(Ui.text(a, "Фильтр коротких аудиофайлов", 14f, Color.WHITE, true).apply {
+            setPadding(0, dp(10), 0, 0)
+        })
+        libCard.addView(
+            chipGroup(
+                listOf("Все" to 0, "От 15 сек" to 15, "От 30 сек" to 30, "От 60 сек" to 60),
+                Store.settingInt(a, "min_duration_sec", 30)
+            ) { sec ->
+                Store.setSettingInt(a, "min_duration_sec", sec)
+                a.reloadLibrary()
+                TrackUi.toast(a, if (sec == 0) "Показываются все аудиофайлы" else "Скрыты треки короче $sec сек.")
+            }
+        )
+
+        libCard.addView(
+            switchRow(
+                "Скачивать только по Wi-Fi",
+                "Не расходовать мобильный интернет при загрузке треков",
+                "wifi_only_dl",
+                false
+            )
+        )
+        libCard.addView(
+            switchRow(
+                "Загружать обложки из интернета",
+                "Отключи для максимальной экономии трафика и быстрой прокрутки",
+                "load_covers",
+                true
+            ) { enabled ->
+                if (!enabled) ImageLoader.clearCache()
+            }
+        )
+
+        val dlTracks = Store.tracks(a, "downloads")
+        val dlMb = Library.downloadsSizeBytes(a) / (1024.0 * 1024.0)
+        val cacheKb = ImageLoader.cacheSizeKb()
+        libCard.addView(
+            Ui.text(
+                a,
+                String.format("Офлайн-треки: %d шт. (%.1f МБ) • Кэш обложек: %d КБ", dlTracks.size, dlMb, cacheKb),
+                13f,
+                Ui.GRAY
+            ).apply { setPadding(0, dp(10), 0, 0) }
+        )
+
+        val storageBtns = LinearLayout(a).apply { setPadding(0, dp(8), 0, 0) }
+        storageBtns.addView(
+            Ui.pill(a, "Очистить кэш обложек", false) {
+                ImageLoader.clearCache()
+                TrackUi.toast(a, "Кэш обложек очищен")
+                a.showTab(3)
+            },
+            Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) }
+        )
+        storageBtns.addView(
+            Ui.pill(a, "Удалить загрузки", false) {
+                if (dlTracks.isEmpty()) {
+                    TrackUi.toast(a, "Загрузок нет")
+                    return@pill
+                }
+                AlertDialog.Builder(a)
+                    .setTitle("Удалить все скачанные треки?")
+                    .setMessage("Будет удалено треков: ${dlTracks.size}. Их можно будет скачать снова при наличии сети.")
+                    .setPositiveButton("Удалить") { _, _ ->
+                        Library.clearDownloads(a)
+                        a.reloadLibrary()
+                        TrackUi.toast(a, "Загрузки удалены")
+                        a.showTab(3)
+                    }
+                    .setNegativeButton("Отмена", null)
+                    .show()
+            }
+        )
+        libCard.addView(HorizontalScrollView(a).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(storageBtns)
+        })
+        col.addView(libCard)
+
+        val music = Ui.card(a)
+        music.addView(Ui.text(a, "Каталог Jamendo", 17f, Ui.ORANGE, true))
+        music.addView(
+            Ui.text(
+                a,
+                "Для поиска и стриминга музыки из каталога Jamendo укажи бесплатный Client ID (devportal.jamendo.com).",
+                12f,
+                Ui.GRAY
+            ).apply { setPadding(0, dp(4), 0, 0) }
+        )
+        val idField = Ui.field(a, "Jamendo Client ID").apply { setText(Store.setting(a, "jamendo")) }
+        music.addView(idField, Ui.lp(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(8) })
+        music.addView(
+            Ui.pill(a, "Сохранить ключ", true) {
+                Store.setSetting(a, "jamendo", idField.text.toString().trim())
+                TrackUi.toast(a, "Ключ сохранён")
+            },
+            Ui.lp(Ui.WRAP, Ui.WRAP).apply { topMargin = dp(8) }
+        )
+        col.addView(music)
+
+        val ai = Ui.card(a)
+        ai.addView(Ui.text(a, "ИИ-ассистент (Ollama)", 17f, Ui.ORANGE, true))
+        ai.addView(
+            Ui.text(
+                a,
+                "Локальный или домашний сервер Ollama для подбора треков и разбора текстовых файлов.",
+                12f,
+                Ui.GRAY
+            ).apply { setPadding(0, dp(4), 0, 0) }
+        )
+        val urlField = Ui.field(a, "Адрес сервера").apply {
+            setText(Store.setting(a, "ai_url", "http://192.168.0.10:11434"))
+        }
+        val modelField = Ui.field(a, "Модель").apply {
+            setText(Store.setting(a, "ai_model", "llama3.2"))
+        }
+        val aiStatus = Ui.text(a, "", 12f, Ui.GRAY).apply { setPadding(0, dp(6), 0, 0) }
+        ai.addView(urlField, Ui.lp(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(8) })
+        ai.addView(modelField, Ui.lp(Ui.MATCH, Ui.WRAP).apply { topMargin = dp(8) })
+        ai.addView(aiStatus)
+
+        val aiBtns = LinearLayout(a).apply { setPadding(0, dp(8), 0, 0) }
+        aiBtns.addView(
+            Ui.pill(a, "Сохранить", true) {
+                Store.setSetting(a, "ai_url", urlField.text.toString().trim())
+                Store.setSetting(a, "ai_model", modelField.text.toString().trim())
+                TrackUi.toast(a, "Настройки ИИ сохранены")
+            },
+            Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) }
+        )
+        aiBtns.addView(
+            Ui.pill(a, "Проверить связь", false) {
+                val base = urlField.text.toString().trim().trimEnd('/')
+                aiStatus.setTextColor(Ui.GRAY)
+                aiStatus.text = "Проверяю подключение к $base…"
+                Thread {
+                    val result = checkOllama(base)
+                    handler.post {
+                        aiStatus.setTextColor(if (result.first) Color.parseColor("#4CAF50") else Color.parseColor("#FF5252"))
+                        aiStatus.text = result.second
+                    }
+                }.start()
+            },
+            Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) }
+        )
+        aiBtns.addView(
+            Ui.pill(a, "Открыть чат", false) {
+                Store.setSetting(a, "ai_url", urlField.text.toString().trim())
+                Store.setSetting(a, "ai_model", modelField.text.toString().trim())
+                a.openAi()
+            }
+        )
+        ai.addView(HorizontalScrollView(a).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(aiBtns)
+        })
+        col.addView(ai)
+
+        val acc = Ui.card(a)
+        acc.addView(Ui.text(a, "Аккаунт", 17f, Ui.ORANGE, true))
+        val displayName = Store.profileStr(a, "name").ifBlank { Store.user(a) }
+        acc.addView(Ui.text(a, "$displayName (@${Store.user(a)})", 15f, Color.WHITE, true).apply {
+            setPadding(0, dp(6), 0, 0)
+        })
+        acc.addView(
+            Ui.text(
+                a,
+                "Лайков: ${Store.tracks(a, "likes").size} • Плейлистов: ${Store.playlists(a).size} • Комментариев: ${Store.comments(a).count { it.user == Store.user(a) }}",
+                12f,
+                Ui.GRAY
+            ).apply { setPadding(0, dp(2), 0, 0) }
+        )
+        val accBtns = LinearLayout(a).apply { setPadding(0, dp(10), 0, 0) }
+        accBtns.addView(
+            Ui.pill(a, "Профиль", false) { a.showTab(2) },
+            Ui.lp(Ui.WRAP, Ui.WRAP).apply { rightMargin = dp(8) }
+        )
+        accBtns.addView(
+            Ui.pill(a, "Выйти из аккаунта", false) {
+                AlertDialog.Builder(a)
+                    .setTitle("Выйти из аккаунта?")
+                    .setMessage("Лайки, плейлисты и комментарии сохранятся на этом устройстве.")
+                    .setPositiveButton("Выйти") { _, _ -> a.logout() }
+                    .setNegativeButton("Отмена", null)
+                    .show()
+            }
+        )
+        acc.addView(accBtns)
+        col.addView(acc)
+
+        val about = Ui.card(a)
+        about.addView(Ui.text(a, "О приложении", 17f, Ui.ORANGE, true))
+        about.addView(
+            Ui.text(
+                a,
+                "KrolekMusic 2.2\nЛокальный плеер, интернет-радио, офлайн-загрузки из Jamendo и локальный ИИ-ассистент. Все пользовательские данные хранятся локально на устройстве.",
+                12f,
+                Ui.GRAY
+            ).apply { setPadding(0, dp(4), 0, 0) }
+        )
+        col.addView(about)
+        return scroll
+    }
+
+    private fun formatSleepStatus(): String {
+        val rem = PlayerService.sleepRemainingMs()
+        if (rem <= 0L) return "Таймер сна не активен"
+        val mins = (rem / 60_000L) + 1
+        return "Активен: остановка примерно через $mins мин."
+    }
+
+    private fun checkOllama(baseUrl: String): Pair<Boolean, String> {
+        return try {
+            val conn = URL("$baseUrl/api/tags").openConnection() as HttpURLConnection
+            conn.connectTimeout = 4000
+            conn.readTimeout = 4000
+            val code = conn.responseCode
+            if (code in 200..299) {
+                true to "Сервер доступен (HTTP $code)"
+            } else {
+                false to "Сервер ответил с кодом HTTP $code"
+            }
+        } catch (e: Exception) {
+            false to "Нет связи: ${e.message ?: "сервер недоступен"}"
+        }
+    }
+}
+""")
+
+          print("Using Gradle root:", gradle_root)
           EOF
 
       - name: Assemble Debug APK
         run: |
-          if [ -d "KrolekMusic/app" ]; then
-            gradle -p KrolekMusic assembleDebug
-          else
-            gradle assembleDebug
-          fi
+          GRADLE_ROOT="$(cat gradle_root.txt)"
+          gradle -p "$GRADLE_ROOT" assembleDebug
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
         with:
           name: KrolekMusic-debug
           path: "**/app/build/outputs/apk/debug/app-debug.apk"
