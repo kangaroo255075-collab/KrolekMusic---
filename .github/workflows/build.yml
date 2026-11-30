@@ -1,1 +1,446 @@
-8
+name: Build Android APK (Complete Pipeline)
+
+on:
+  push:
+    branches:
+      - "main"
+      - "master"
+    paths:
+      - "**/*.zip"
+      - "**/*.kt"
+      - "**/*.kts"
+      - "**/*.xml"
+      - ".github/workflows/build.yml"
+  pull_request:
+    branches:
+      - "main"
+      - "master"
+  workflow_dispatch:
+    inputs:
+      archive_name:
+        description: "Optional specific ZIP filename or glob pattern (leave empty to auto-detect)"
+        required: false
+        default: ""
+        type: string
+      build_release_unsigned:
+        description: "Also assemble unsigned Release APK"
+        required: false
+        default: true
+        type: boolean
+      run_lint_checks:
+        description: "Run Android Lint checks before APK packaging"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "17"
+  JAVA_DISTRIBUTION: "temurin"
+  DEFAULT_ARCHIVE_PATTERN: "*Krolek*.zip"
+  UNPACK_ROOT: "_unpacked"
+  EXPECTED_MODULE_NAME: "KrolekMusic"
+  PACKAGE_NAMESPACE_PATH: "app/src/main/java/com/krolekmusic/app"
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8"
+
+jobs:
+  validate-and-build-apk:
+    name: Unpack, Patch, Verify & Assemble APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: 1. Checkout repository contents
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 2. Locate ZIP archive in repository
+        id: locate_archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Repository Workspace Info ==="
+          echo "Workspace directory: $(pwd)"
+          ls -la
+
+          CUSTOM_PATTERN="${{ inputs.archive_name }}"
+          ZIP_PATH=""
+
+          if [ -n "${CUSTOM_PATTERN}" ]; then
+            ZIP_PATH="$(find . -maxdepth 4 -type f -name "${CUSTOM_PATTERN}" | sort | head -n 1 || true)"
+          fi
+
+          if [ -z "${ZIP_PATH}" ]; then
+            ZIP_PATH="$(find . -maxdepth 4 -type f -name "${DEFAULT_ARCHIVE_PATTERN}" | sort | head -n 1 || true)"
+          fi
+
+          if [ -z "${ZIP_PATH}" ]; then
+            ZIP_PATH="$(find . -maxdepth 4 -type f -name "*.zip" | sort | head -n 1 || true)"
+          fi
+
+          if [ -z "${ZIP_PATH}" ]; then
+            echo "::error::No ZIP archive found in repository."
+            exit 1
+          fi
+
+          ZIP_SIZE_BYTES="$(wc -c < "${ZIP_PATH}" | tr -d ' ')"
+          echo "Found archive: ${ZIP_PATH} (${ZIP_SIZE_BYTES} bytes)"
+          echo "ZIP_PATH=${ZIP_PATH}" >> "$GITHUB_ENV"
+
+      - name: 3. Set up Java Development Kit (JDK 17 Temurin)
+        uses: actions/setup-java@v5
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+
+      - name: 4. Verify Java and preinstalled Android SDK environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "${SDK_ROOT}" ]; then
+            echo "::error::Android SDK directory not found at ${SDK_ROOT}"
+            exit 1
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+      - name: 5. Set up Gradle build system
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 6. Unpack archive and configure local.properties
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${UNPACK_ROOT}"
+          mkdir -p "${UNPACK_ROOT}"
+          unzip -oq "${ZIP_PATH}" -d "${UNPACK_ROOT}"
+
+          if [ -d "${UNPACK_ROOT}/${EXPECTED_MODULE_NAME}" ]; then
+            PROJECT_DIR="${UNPACK_ROOT}/${EXPECTED_MODULE_NAME}"
+          else
+            FOUND_SETTINGS="$(find "${UNPACK_ROOT}" -maxdepth 5 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | sort | head -n 1 || true)"
+            if [ -n "${FOUND_SETTINGS}" ]; then
+              PROJECT_DIR="$(dirname "${FOUND_SETTINGS}")"
+            else
+              FOUND_APP_GRADLE="$(find "${UNPACK_ROOT}" -maxdepth 6 -path "*/app/build.gradle*" | sort | head -n 1 || true)"
+              if [ -n "${FOUND_APP_GRADLE}" ]; then
+                PROJECT_DIR="$(cd "$(dirname "${FOUND_APP_GRADLE}")/.." && pwd)"
+              else
+                FOUND_BUILD="$(find "${UNPACK_ROOT}" -maxdepth 5 \( -name "build.gradle.kts" -o -name "build.gradle" \) | sort | head -n 1 || true)"
+                if [ -z "${FOUND_BUILD}" ]; then
+                  echo "::error::No Gradle build or settings files found inside ${ZIP_PATH}"
+                  exit 1
+                fi
+                PROJECT_DIR="$(dirname "${FOUND_BUILD}")"
+              fi
+            fi
+          fi
+
+          echo "Resolved PROJECT_DIR=${PROJECT_DIR}"
+          echo "PROJECT_DIR=${PROJECT_DIR}" >> "$GITHUB_ENV"
+          printf "sdk.dir=%s\n" "${ANDROID_HOME}" > "${PROJECT_DIR}/local.properties"
+
+      - name: 7. Align Java and Kotlin JVM target to 17 in Gradle scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > /tmp/align_jvm_17.py
+          from pathlib import Path
+          import os
+          import re
+
+          project_dir = Path(os.environ["PROJECT_DIR"])
+          gradle_files = list(project_dir.rglob("*.gradle.kts")) + list(project_dir.rglob("*.gradle"))
+          for gradle_file in gradle_files:
+              if "/build/" in str(gradle_file) or "/.gradle/" in str(gradle_file):
+                  continue
+              text = gradle_file.read_text(encoding="utf-8")
+              updated = re.sub(r'JavaVersion\.VERSION_1_[89]', 'JavaVersion.VERSION_17', text)
+              updated = re.sub(r'JavaVersion\.VERSION_11', 'JavaVersion.VERSION_17', updated)
+              updated = re.sub(r'jvmTarget\s*=\s*"(1\.8|8|11)"', 'jvmTarget = "17"', updated)
+
+              if gradle_file.name == "build.gradle.kts" and gradle_file.parent.name == "app":
+                  if "compileOptions" not in updated and "android {" in updated:
+                      compile_block = "\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n"
+                      updated = re.sub(r'(android\s*\{)', r'\1' + compile_block, updated, count=1)
+
+              if updated != text:
+                  gradle_file.write_text(updated, encoding="utf-8")
+                  print(f"Updated JVM target settings in {gradle_file}")
+          EOF
+          python3 /tmp/align_jvm_17.py
+
+      - name: 8. Inspect and repair Icon() overload error in MainActivity.kt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > /tmp/repair_icon_108.py
+          from pathlib import Path
+          import os
+          import re
+
+          project_dir = Path(os.environ["PROJECT_DIR"])
+          main_kt = project_dir / os.environ["PACKAGE_NAMESPACE_PATH"] / "MainActivity.kt"
+          if not main_kt.exists():
+              candidates = list(project_dir.rglob("MainActivity.kt"))
+              if not candidates:
+                  print("MainActivity.kt not found")
+                  raise SystemExit(0)
+              main_kt = candidates[0]
+
+          text = main_kt.read_text(encoding="utf-8")
+          lines = text.splitlines()
+
+          def split_args(s: str):
+              parts = []
+              buf = []
+              depth = 0
+              in_str = False
+              esc = False
+              for ch in s:
+                  if esc:
+                      buf.append(ch)
+                      esc = False
+                      continue
+                  if ch == "\\":
+                      buf.append(ch)
+                      esc = True
+                      continue
+                  if ch == '"':
+                      in_str = not in_str
+                      buf.append(ch)
+                      continue
+                  if not in_str:
+                      if ch in "([{":
+                          depth += 1
+                      elif ch in ")]}":
+                          depth -= 1
+                      elif ch == "," and depth == 0:
+                          parts.append("".join(buf).strip())
+                          buf = []
+                          continue
+                  buf.append(ch)
+              if buf:
+                  parts.append("".join(buf).strip())
+              return parts
+
+          def find_balanced_call(line: str, icon_start: int):
+              open_idx = line.find("(", icon_start)
+              if open_idx == -1:
+                  return -1
+              depth = 0
+              in_str = False
+              esc = False
+              for i in range(open_idx, len(line)):
+                  ch = line[i]
+                  if esc:
+                      esc = False
+                      continue
+                  if ch == "\\":
+                      esc = True
+                      continue
+                  if ch == '"':
+                      in_str = not in_str
+                      continue
+                  if not in_str:
+                      if ch == "(":
+                          depth += 1
+                      elif ch == ")":
+                          depth -= 1
+                          if depth == 0:
+                              return i
+              return -1
+
+          def normalize_icon_call(call_str: str):
+              open_idx = call_str.find("(")
+              close_idx = call_str.rfind(")")
+              if open_idx == -1 or close_idx == -1 or close_idx <= open_idx:
+                  return call_str
+              raw_args = split_args(call_str[open_idx + 1:close_idx])
+              if not raw_args:
+                  return call_str
+
+              first = raw_args[0]
+              m_named = re.match(r'^([A-Za-z0-9_]+)\s*=\s*(.+)$', first, flags=re.DOTALL)
+              param_name = m_named.group(1) if m_named else None
+              val_expr = m_named.group(2).strip() if m_named else first.strip()
+
+              if "R.drawable." in val_expr and "painterResource" not in val_expr:
+                  val_expr = f"painterResource({val_expr})"
+                  param_name = "painter"
+
+              fixed_tail = []
+              for a in raw_args[1:]:
+                  if "=" in a:
+                      fixed_tail.append(a)
+                  else:
+                      if a == "null" or a.startswith('"') or "stringResource" in a:
+                          fixed_tail.append(f"contentDescription = {a}")
+                      elif any(k in a for k in ("Modifier", "modifier", ".padding", ".size", ".fillMax", ".weight", ".clickable")):
+                          fixed_tail.append(f"contentDescription = null, modifier = {a}")
+                      elif any(k in a for k in ("Color", "colorScheme", "0x", "LocalContentColor")):
+                          fixed_tail.append(f"contentDescription = null, tint = {a}")
+                      else:
+                          fixed_tail.append(a)
+
+              new_first = f"{param_name} = {val_expr}" if param_name else val_expr
+              return f"Icon({', '.join([new_first] + fixed_tail)})"
+
+          if len(lines) >= 108:
+              line108 = lines[107]
+              col_idx = min(589, max(0, len(line108) - 1))
+              search_limit = min(len(line108), col_idx + 20)
+              icon_start = line108.rfind("Icon(", 0, search_limit)
+              if icon_start == -1:
+                  icon_start = line108.find("Icon(", max(0, col_idx - 120))
+
+              if icon_start != -1:
+                  end_idx = find_balanced_call(line108, icon_start)
+                  if end_idx != -1:
+                      orig_call = line108[icon_start:end_idx + 1]
+                      repaired = normalize_icon_call(orig_call)
+                      print("=== ORIGINAL ICON CALL NEAR 108:590 ===")
+                      print(orig_call)
+                      print("=== REPAIRED ICON CALL ===")
+                      print(repaired)
+                      if repaired != orig_call:
+                          lines[107] = line108[:icon_start] + repaired + line108[end_idx + 1:]
+                          main_kt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          EOF
+          python3 /tmp/repair_icon_108.py
+
+      - name: 9. Inspect Gradle configuration and Kotlin sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
+          find . -maxdepth 4 -name "build.gradle*" -not -path "*/build/*" -exec head -n 120 {} +
+          find . -name "*.kt" -not -path "*/build/*" -not -path "*/.gradle/*" | sort
+
+      - name: 10. Run optional Android Lint static analysis
+        if: ${{ inputs.run_lint_checks == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew lintDebug --no-daemon --console=plain || true
+          else
+            gradle lintDebug --no-daemon --console=plain || true
+          fi
+
+      - name: 11. Assemble Debug APK
+        id: build_debug
+        shell: bash
+        run: |
+          set -o pipefail
+          cd "${PROJECT_DIR}"
+
+          mkdir -p build-logs
+          DEBUG_LOG="build-logs/assemble-debug.log"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+
+          echo "Running ${GRADLE_CMD} assembleDebug..."
+          ${GRADLE_CMD} assembleDebug --no-daemon --console=plain 2>&1 | tee "${DEBUG_LOG}"
+          EXIT_CODE=$?
+
+          if [ ${EXIT_CODE} -ne 0 ]; then
+            echo "::error::Debug APK compilation failed with exit code ${EXIT_CODE}"
+            echo "================ KOTLIN ERROR DETAILS ================"
+            grep -n -C 5 "e:" "${DEBUG_LOG}" | tail -n 100 || true
+            echo "================ GRADLE FAILURE SUMMARY ================"
+            awk '/FAILURE: Build failed with an exception\./{found=1} found{print}' "${DEBUG_LOG}" | head -n 40 || true
+            exit ${EXIT_CODE}
+          fi
+
+          echo "=== Debug APK Outputs ==="
+          find . -path "*/outputs/apk/debug/*.apk" -type f -exec ls -lh {} +
+
+      - name: 12. Assemble Unsigned Release APK (if enabled)
+        if: ${{ inputs.build_release_unsigned != false }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          cd "${PROJECT_DIR}"
+
+          mkdir -p build-logs
+          RELEASE_LOG="build-logs/assemble-release.log"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+
+          echo "Running ${GRADLE_CMD} assembleRelease..."
+          ${GRADLE_CMD} assembleRelease --no-daemon --console=plain 2>&1 | tee "${RELEASE_LOG}"
+
+          echo "=== Release APK Outputs (if generated) ==="
+          find . -path "*/outputs/apk/release/*.apk" -type f -exec ls -lh {} + || true
+
+      - name: 13. Verify generated APK package with aapt2 & sha256sum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${PROJECT_DIR}"
+
+          DEBUG_APK="$(find . -path "*/outputs/apk/debug/*.apk" -type f | head -n 1)"
+          if [ -z "${DEBUG_APK}" ]; then
+            echo "::error::No Debug APK found after build!"
+            exit 1
+          fi
+
+          echo "Verified Debug APK path: ${DEBUG_APK}"
+          sha256sum "${DEBUG_APK}"
+
+          BUILD_TOOLS_DIR="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          if [ -n "${BUILD_TOOLS_DIR}" ] && [ -x "${BUILD_TOOLS_DIR}/aapt2" ]; then
+            echo "=== APK Badging Info (aapt2) ==="
+            "${BUILD_TOOLS_DIR}/aapt2" dump badging "${DEBUG_APK}" | head -n 25 || true
+          fi
+
+      - name: 14. Upload Build Logs on failure or completion
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KrolekMusic-build-logs
+          path: |
+            ${{ env.PROJECT_DIR }}/build-logs/*.log
+            ${{ env.PROJECT_DIR }}/**/build/reports/**
+          if-no-files-found: ignore
+
+      - name: 15. Upload Debug APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KrolekMusic-debug-apk
+          path: |
+            ${{ env.PROJECT_DIR }}/**/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: 16. Upload Unsigned Release APK artifact (if built)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KrolekMusic-release-unsigned-apk
+          path: |
+            ${{ env.PROJECT_DIR }}/**/outputs/apk/release/*.apk
+          if-no-files-found: ignore
