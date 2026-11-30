@@ -1,4 +1,4 @@
-name: Build Android APK (Auto-Patch & Assemble)
+name: Build Android APK (Complete Pipeline)
 
 on:
   push:
@@ -179,7 +179,7 @@ jobs:
           EOF
           python3 /tmp/align_jvm_17.py
 
-      - name: 8. Inspect and repair Icon() overload error at MainActivity.kt:108:590
+      - name: 8. Inspect and repair Icon() overload error in MainActivity.kt
         shell: bash
         run: |
           set -euo pipefail
@@ -270,19 +270,16 @@ jobs:
                   return call_str
 
               first = raw_args[0]
-              # Extract value if named
               m_named = re.match(r'^([A-Za-z0-9_]+)\s*=\s*(.+)$', first, flags=re.DOTALL)
               param_name = m_named.group(1) if m_named else None
               val_expr = m_named.group(2).strip() if m_named else first.strip()
 
-              # Wrap drawable resource in painterResource(...)
               if "R.drawable." in val_expr and "painterResource" not in val_expr:
                   val_expr = f"painterResource({val_expr})"
                   param_name = "painter"
 
-              # Fix positional arguments when contentDescription is omitted before modifier/tint
               fixed_tail = []
-              for idx_a, a in enumerate(raw_args[1:], start=1):
+              for a in raw_args[1:]:
                   if "=" in a:
                       fixed_tail.append(a)
                   else:
@@ -295,23 +292,12 @@ jobs:
                       else:
                           fixed_tail.append(a)
 
-              if param_name:
-                  new_first = f"{param_name} = {val_expr}"
-              else:
-                  new_first = val_expr
-
-              all_parts = [new_first] + fixed_tail
-              return f"Icon({', '.join(all_parts)})"
+              new_first = f"{param_name} = {val_expr}" if param_name else val_expr
+              return f"Icon({', '.join([new_first] + fixed_tail)})"
 
           if len(lines) >= 108:
               line108 = lines[107]
               col_idx = min(589, max(0, len(line108) - 1))
-              start_ctx = max(0, col_idx - 160)
-              end_ctx = min(len(line108), col_idx + 160)
-              print(f"=== Line 108 context [{start_ctx}:{end_ctx}] BEFORE ===")
-              print(line108[start_ctx:end_ctx])
-
-              # Search backwards from col_idx for 'Icon('
               search_limit = min(len(line108), col_idx + 20)
               icon_start = line108.rfind("Icon(", 0, search_limit)
               if icon_start == -1:
@@ -329,18 +315,15 @@ jobs:
                       if repaired != orig_call:
                           lines[107] = line108[:icon_start] + repaired + line108[end_idx + 1:]
                           main_kt.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                          print("Successfully updated MainActivity.kt line 108")
           EOF
           python3 /tmp/repair_icon_108.py
 
-      - name: 9. Inspect Gradle configuration, Manifest, Assets, and Sources
+      - name: 9. Inspect Gradle configuration and Kotlin sources
         shell: bash
         run: |
           set -euo pipefail
           cd "${PROJECT_DIR}"
-          echo "=== Gradle files ==="
           find . -maxdepth 4 -name "build.gradle*" -not -path "*/build/*" -exec head -n 120 {} +
-          echo "=== Kotlin files ==="
           find . -name "*.kt" -not -path "*/build/*" -not -path "*/.gradle/*" | sort
 
       - name: 10. Run optional Android Lint static analysis
